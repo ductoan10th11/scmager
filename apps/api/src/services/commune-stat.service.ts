@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
-import axios from 'axios';
+import { isAiConfigured } from '../assistant/config';
+import { aiNotConfigured, completeChatText } from '../assistant/llm-client';
 import { Types } from 'mongoose';
 import mammoth from 'mammoth';
 const { PDFParse } = require('pdf-parse');
@@ -168,35 +169,26 @@ function parseJsonFromLlm(raw: string): any {
   }
 }
 
-// Helper an toàn gọi LLM qwen3.8-27b với enable_thinking: false
+// Gọi LLM qua gateway AI dùng chung (AI_BASE_URL / AI_API_KEY / AI_LLM_MODEL, Epic 10).
+// Thiếu cấu hình hoặc gateway lỗi: ghi log rõ ràng và trả null (luồng trích xuất dùng regex tiếp tục).
 async function callLlmSafe(systemPrompt: string, userText: string, maxTokens = 1200): Promise<any> {
-  const BASE_URL = process.env.BASE_URL || 'http://100.94.148.68:8000/v1';
-  const API_KEY = process.env.API_KEY || 'expsolution_e112233';
-  const MODEL = process.env.MODEL || 'qwen3.8-27b';
-
+  if (!isAiConfigured()) {
+    console.warn('Bỏ qua trích xuất bằng LLM: ' + aiNotConfigured().message);
+    return null;
+  }
   try {
-    const res = await axios.post(
-      `${BASE_URL.replace(/\/+$/, '')}/chat/completions`,
-      {
-        model: MODEL,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userText },
-        ],
-        chat_template_kwargs: { enable_thinking: false },
-        temperature: 0.1,
-        max_tokens: maxTokens,
-      },
-      {
-        headers: { Authorization: `Bearer ${API_KEY}` },
-        timeout: 45000,
-      }
-    );
-
-    const rawContent = res.data.choices?.[0]?.message?.content || '';
+    const rawContent = await completeChatText({
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userText },
+      ],
+      temperature: 0.1,
+      maxTokens,
+      timeoutMs: 45000,
+    });
     return parseJsonFromLlm(rawContent);
   } catch (err: any) {
-    console.warn('Lỗi khi gọi LLM trích xuất:', err.message);
+    console.warn('Lỗi khi gọi LLM trích xuất:', err?.code ?? '', err?.message);
     return null;
   }
 }

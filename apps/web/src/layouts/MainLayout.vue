@@ -23,6 +23,8 @@ import {
 } from 'lucide-vue-next'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import NotificationPopover from '@/features/notifications/NotificationPopover.vue'
+import AssistantNavButton from '@/features/assistant/AssistantNavButton.vue'
+import AssistantPanel from '@/features/assistant/AssistantPanel.vue'
 
 const route = useRoute()
 const { user } = useAuth()
@@ -329,7 +331,11 @@ onUnmounted(() => {
           </div>
         </router-link>
 
-        <NotificationPopover class="md:mt-auto" :collapsed="isCollapsed" />
+        <!-- Trợ lý eWork (Epic 10) ngay trên Thông báo; cả hai dồn xuống đáy nav trên desktop -->
+        <div class="contents md:flex md:mt-auto md:flex-col md:gap-1 md:w-full">
+          <AssistantNavButton :collapsed="isCollapsed" />
+          <NotificationPopover :collapsed="isCollapsed" />
+        </div>
       </div>
 
       <!-- Bottom Settings & Profile -->
@@ -386,6 +392,8 @@ onUnmounted(() => {
     >
       <router-view />
     </main>
+
+    <AssistantPanel />
     
   </div>
 </template>

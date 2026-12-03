@@ -15,13 +15,13 @@ import performanceRoutes from "./performance.route";
 import policyRoutes from "./policy.route";
 import connectorRoutes from "./connector.route";
 import configRoutes from "./config.route";
-import assignmentAiRoutes from "./assignment-ai.route";
 import documentResultLinkRoutes from "./document-result-link.route";
 import { extensionOfficeDocumentContextRoutes, officeDocumentContextRoutes } from "./office-document-context.route";
 import officeDocumentReportRoutes from "./office-document-report.route";
 import communeStatRoutes from "./commune-stat.route";
 import mcpConnectionRoutes from "./mcp-connection.route";
 import { healthService } from "../services/health.service";
+import { createAssistantRouter } from "../assistant/router";
 
 const router = Router();
 
@@ -43,7 +43,6 @@ router.use("/organizations/:organizationId/departments", departmentRoutes);
 router.use("/organizations", organizationRoutes);
 router.use("/departments", departmentRoutes);
 router.use("/work-declarations", workDeclarationRoutes);
-router.use("/assignment-ai", assignmentAiRoutes);
 router.use("/tasks", taskCompatibilityRoutes);
 router.use("/ingest-cron", ingestCronRoutes);
 router.use("/connectors", connectorRoutes);
@@ -61,4 +60,6 @@ router.use("/reports", officeDocumentReportRoutes);
 router.use("/commune-stats", communeStatRoutes);
 router.use("/policy", policyRoutes);
 router.use("/mcp-connections", mcpConnectionRoutes);
+// Epic 10: eWork assistant (session + CSRF; AI_ENABLED, not MCP_ENABLED).
+router.use("/assistant", createAssistantRouter());
 export default router;

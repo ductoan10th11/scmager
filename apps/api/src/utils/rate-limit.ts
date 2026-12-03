@@ -18,6 +18,9 @@ export type RateScope =
   | 'consent-fail'
   | 'consent-fail-user'
   | 'mcp-key-create'
+  | 'ai-message'
+  | 'ai-confirm'
+  | 'ai-transcribe'
   | 'auth-fail';
 
 /** What happens when the store fails: refuse (503), count in-process, or ignore. */
@@ -47,6 +50,10 @@ export const RATE_POLICIES: Record<RateScope, RatePolicy> = {
   'consent-fail-user': { limit: 20, windowMs: 60 * MINUTE, onStoreError: 'fail-closed' },
   // Story 8.17: personal MCP keys created per user (only successful creations stay counted).
   'mcp-key-create': { limit: 5, windowMs: 60 * MINUTE, onStoreError: 'fail-closed' },
+  // Epic 10: eWork assistant, per user.
+  'ai-message': { limit: 20, windowMs: MINUTE, onStoreError: 'in-process' },
+  'ai-confirm': { limit: 10, windowMs: MINUTE, onStoreError: 'fail-closed' },
+  'ai-transcribe': { limit: 10, windowMs: MINUTE, onStoreError: 'in-process' },
   'auth-fail': { limit: Number.POSITIVE_INFINITY, windowMs: MINUTE, onStoreError: 'observe' },
 };
 

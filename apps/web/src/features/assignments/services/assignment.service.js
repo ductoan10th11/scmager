@@ -171,63 +171,6 @@ const toAssignee = (user, tasks = [], timelineDate = new Date()) => {
 }
 
 export const AssignmentService = {
-  getAiChatSession() {
-    return http('/api/assignment-ai/session?limit=200')
-  },
-
-  clearAiChatSession() {
-    return http('/api/assignment-ai/session', { method: 'DELETE' })
-  },
-
-  async streamAiChat(payload, onEvent, signal) {
-    const response = await fetch('/api/assignment-ai/chat', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-      body: JSON.stringify(payload),
-      signal,
-    })
-    if (!response.ok || !response.body) {
-      const error = await response.json().catch(() => null)
-      throw new Error(error?.error?.message || 'Không thể kết nối trợ lý AI.')
-    }
-
-    const reader = response.body.getReader()
-    const decoder = new TextDecoder()
-    let buffer = ''
-    let isStreamFinished = false
-    const consume = (block) => {
-      if (!block.trim()) return
-      let event = 'message'
-      const dataLines = []
-      block.split(/\r?\n/).forEach((line) => {
-        if (line.startsWith('event:')) event = line.slice(6).trim()
-        if (line.startsWith('data:')) dataLines.push(line.slice(5).trim())
-      })
-      if (!dataLines.length) return
-      try {
-        const data = JSON.parse(dataLines.join('\n'))
-        onEvent(event, data)
-        if (event === 'done' || event === 'error') {
-          isStreamFinished = true
-        }
-      } catch (_) {}
-    }
-
-    while (true) {
-      const { done, value } = await reader.read()
-      buffer += decoder.decode(value ?? new Uint8Array(), { stream: !done })
-      const blocks = buffer.split(/\r?\n\r?\n/)
-      buffer = done ? '' : blocks.pop() ?? ''
-      blocks.forEach(consume)
-      if (done || isStreamFinished) {
-        if (buffer && !isStreamFinished) consume(buffer)
-        try { await reader.cancel() } catch (_) {}
-        break
-      }
-    }
-  },
-
   // Returns reactive-ready array (called on mount)
   async listAssignees(departmentId = null, timelineDate = new Date()) {
     try {

@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 
-export type RequestVia = 'web' | 'mcp';
+/** `ai`: a write confirmed in the eWork assistant (Epic 10), executed for the logged-in user. */
+export type RequestVia = 'web' | 'mcp' | 'ai';
 
 /**
  * Per-request context (AD-45). The object is writable on purpose: the MCP

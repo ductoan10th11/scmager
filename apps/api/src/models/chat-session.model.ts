@@ -18,6 +18,12 @@ chatSessionSchema.index(
   { unique: true, partialFilterExpression: { isPrimary: true } },
 );
 chatSessionSchema.index({ user: 1, lastMessageAt: -1 });
+// Epic 10: a conversation left behind by "Cuộc trò chuyện mới" goes 90 days after its last message
+// (its messages expire on their own TTL). The primary session is never removed.
+chatSessionSchema.index(
+  { updatedAt: 1 },
+  { expireAfterSeconds: 90 * 24 * 60 * 60, partialFilterExpression: { isPrimary: false } },
+);
 
 export const ChatSessionModel = models.ChatSession || model('ChatSession', chatSessionSchema);
 export default ChatSessionModel;

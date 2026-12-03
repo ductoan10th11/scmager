@@ -1,8 +1,13 @@
 import axios from 'axios';
 
-const BASE_URL = 'http://100.94.148.68:8000/v1';
-const API_KEY = 'expsolution_e112233';
-const MODEL = 'qwen3.8-27b';
+const requiredEnv = (name: string) => {
+  const value = process.env[name]?.trim();
+  if (!value) throw new Error(`${name} is required (manual LLM script; see apps/api/src/assistant/config.ts).`);
+  return value;
+};
+const BASE_URL = requiredEnv('AI_BASE_URL').replace(/\/+$/, '');
+const API_KEY = requiredEnv('AI_API_KEY');
+const MODEL = requiredEnv('AI_LLM_MODEL');
 
 async function test1() {
   console.log('--- TEST 1: Assistant Prefill with </think> ---');
@@ -21,7 +26,7 @@ async function test1() {
         temperature: 0.1,
       },
       {
-        headers: { Authorization: `Bearer ${API_KEY}` },
+        headers: { Authorization: `Bearer ${API_KEY}`, 'User-Agent': 'eWork-API/1.0' },
         timeout: 15000,
       }
     );
@@ -49,7 +54,7 @@ async function test2() {
         temperature: 0.1,
       },
       {
-        headers: { Authorization: `Bearer ${API_KEY}` },
+        headers: { Authorization: `Bearer ${API_KEY}`, 'User-Agent': 'eWork-API/1.0' },
         timeout: 15000,
       }
     );
@@ -79,7 +84,7 @@ async function test3() {
         temperature: 0.1,
       },
       {
-        headers: { Authorization: `Bearer ${API_KEY}` },
+        headers: { Authorization: `Bearer ${API_KEY}`, 'User-Agent': 'eWork-API/1.0' },
         timeout: 15000,
       }
     );

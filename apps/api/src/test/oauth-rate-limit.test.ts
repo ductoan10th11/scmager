@@ -41,6 +41,9 @@ test('AD-44 table: limits, windows and store-error policies', () => {
       'consent-fail': [5, 15 * MINUTE, 'fail-closed'],
       'consent-fail-user': [20, 60 * MINUTE, 'fail-closed'],
       'mcp-key-create': [5, 60 * MINUTE, 'fail-closed'],
+      'ai-message': [20, MINUTE, 'in-process'],
+      'ai-confirm': [10, MINUTE, 'fail-closed'],
+      'ai-transcribe': [10, MINUTE, 'in-process'],
       'auth-fail': [Number.POSITIVE_INFINITY, MINUTE, 'observe'],
     },
   );

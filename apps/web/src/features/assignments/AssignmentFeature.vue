@@ -5,7 +5,8 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Calendar } from '@/components/ui/calendar'
 import { CalendarDate } from '@internationalized/date'
 import { AssignmentService } from '@/features/assignments/services/assignment.service'
-import { Users, UserCheck, UserMinus, UserX, ChevronLeft, ChevronRight, Filter, Sparkles, Calendar as CalendarIcon, X, Plus, Paperclip, Mic, Send, CheckCircle, ClipboardCheck, Trash2, Loader2 } from 'lucide-vue-next'
+import { Users, UserCheck, UserMinus, UserX, ChevronLeft, ChevronRight, Filter, Sparkles, Calendar as CalendarIcon, X, Plus, ClipboardCheck, Trash2, Loader2 } from 'lucide-vue-next'
+import { useAssistant } from '@/features/assistant/useAssistant'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -716,8 +717,20 @@ function finishCreatePointer() {
   formDate.value = vietnamDateKey(timelineDate.value)
   formStartTime.value = timelineMinutesToTime(startMinute)
   formEndTime.value = timelineMinutesToTime(endMinute)
-  closeAiModal()
   openForm(selection.assignee.id, true)
+}
+
+// --- TRỢ LÝ eWork (Epic 10) ---
+// Nút "Giao việc bằng AI" mở trợ lý chung kèm ngữ cảnh trang: ngày đang xem và khai báo đang chọn trong danh sách duyệt.
+const assistant = useAssistant()
+const assistantPageContext = () => {
+  const params = { date: vietnamDateKey(timelineDate.value) }
+  if (isApprovalOpen.value && selectedApprovalId.value) params.workDeclarationId = String(selectedApprovalId.value)
+  return { route: 'Assignments', params }
+}
+const openAssistant = () => {
+  isFormOpen.value = false
+  assistant.openAssistant({ page: assistantPageContext() })
 }
 
 // --- FORM STATE ---
@@ -725,7 +738,6 @@ function finishCreatePointer() {
 // Màn hình nhỏ hơn (laptop 13", tablet, mobile): ẩn mặc định, mở dạng overlay khi bấm nút.
 const DESKTOP_QUERY = '(min-width: 1536px)'
 const isFormOpen = ref(false)
-const isAiModalOpen = ref(false)
 
 const formPoint = ref('0')
 const formSourceDocument = ref('')
@@ -1286,7 +1298,6 @@ const changeApprovalTab = async (tab) => {
 
 const openApprovalPanel = async () => {
   isFormOpen.value = false
-  isAiModalOpen.value = false
   isApprovalOpen.value = true
   approvalError.value = ''
   try {
@@ -1344,313 +1355,11 @@ watch(approvalItems, (items) => {
   if (!currentStillExists) selectApproval(items[0])
 })
 
-// --- AI CHAT STATE ---
-const aiInputText = ref('')
-const isAiTyping = ref(false)
-const isAiHistoryLoading = ref(false)
-const isRecordingVoice = ref(false)
-const aiCurrentDraft = ref(null)
-const activeAiConfirmationToken = ref('')
-const aiConfirmingToken = ref('')
-const confirmedAiTokens = ref([])
-const cancelledAiTokens = ref([])
-const aiChatScroll = ref(null)
-let aiAbortController = null
-let aiScrollFrame = null
-let aiHistoryPromise = null
-const isClearAiConfirmOpen = ref(false)
-const isClearingAiHistory = ref(false)
-
-const canClearAiChat = computed(() =>
-  !isClearingAiHistory.value &&
-  (aiMessages.value.length > 1 || (aiMessages.value.length === 1 && aiMessages.value[0]?.id !== 'welcome'))
-)
-
-const isAiSubmitDisabled = computed(() => {
-  if (isAiTyping.value) return true
-  if (isRecordingVoice.value) return false
-  return !String(aiInputText.value || '').trim()
-})
-
-const handleClearAiConversation = async () => {
-  if (isClearingAiHistory.value) return
-  if (aiAbortController) {
-    aiAbortController.abort()
-    aiAbortController = null
-  }
-  isAiTyping.value = false
-  isClearingAiHistory.value = true
-  try {
-    await AssignmentService.clearAiChatSession()
-    aiMessages.value = [initialAiMessage()]
-    aiCurrentDraft.value = null
-    activeAiConfirmationToken.value = ''
-    isClearAiConfirmOpen.value = false
-    scrollAiChatToBottom()
-  } catch (err) {
-    aiMessages.value = [initialAiMessage()]
-    isClearAiConfirmOpen.value = false
-  } finally {
-    isClearingAiHistory.value = false
-  }
-}
-
-const initialAiMessage = () => ({
-  id: 'welcome',
-  role: 'ai',
-  type: 'text',
-  content: 'Mình có thể giúp bạn khai báo công việc hoặc tra cứu nhân sự, công việc và văn bản trong phạm vi bạn được phép xem.',
-})
-const aiMessages = ref([
-  {
-    ...initialAiMessage(),
-  },
-])
-
-const aiMessageFromHistory = (item) => {
-  const metadata = item?.metadata ?? {}
-  const message = {
-    id: item?._id,
-    role: item?.role === 'user' ? 'user' : 'ai',
-    type: 'text',
-    content: String(item?.content ?? ''),
-    metadata,
-  }
-  if (message.role === 'ai' && metadata.kind === 'TASK_PROPOSAL' && metadata.proposal) {
-    message.type = 'proposal'
-    message.proposal = metadata.proposal
-  }
-  return message
-}
-
-const restoreAiChatState = (messages) => {
-  const latestTaskMessage = [...messages].reverse().find((message) => message.role === 'ai' && message.metadata?.intent === 'TASK' && message.metadata?.draft && (message.proposal?.status === 'PENDING' || message.metadata.draft.complete === false))
-  const pendingProposal = [...messages].reverse().find((message) => message.role === 'ai' && message.proposal?.status === 'PENDING' && message.proposal?.confirmationToken)
-  aiCurrentDraft.value = latestTaskMessage?.metadata?.draft ?? null
-  activeAiConfirmationToken.value = pendingProposal?.proposal?.confirmationToken ?? ''
-  aiConfirmingToken.value = ''
-}
-
-const loadAiChatHistory = async () => {
-  if (isAiTyping.value) return
-  if (aiHistoryPromise) return aiHistoryPromise
-  isAiHistoryLoading.value = true
-  aiHistoryPromise = AssignmentService.getAiChatSession()
-    .then((result) => {
-      const contents = result?.data?.contents ?? []
-      const messages = contents.map(aiMessageFromHistory)
-      aiMessages.value = messages.length ? messages : [initialAiMessage()]
-      restoreAiChatState(aiMessages.value)
-      scrollAiChatToBottom()
-    })
-    .catch(() => {
-      // The assistant remains usable when history cannot be loaded.
-    })
-    .finally(() => {
-      isAiHistoryLoading.value = false
-      aiHistoryPromise = null
-    })
-  return aiHistoryPromise
-}
-
-const scrollAiChatToBottom = () => {
-  if (aiScrollFrame) return
-  aiScrollFrame = window.requestAnimationFrame(() => {
-    aiScrollFrame = null
-    nextTick(() => {
-      const container = aiChatScroll.value
-      if (container) container.scrollTop = container.scrollHeight
-    })
-  })
-}
-
-const openAiModal = () => {
-  isRecordingVoice.value = false
-  isAiTyping.value = false
-  isAiModalOpen.value = true
-  if (!isAiTyping.value) void loadAiChatHistory()
-  scrollAiChatToBottom()
-}
-
-const closeAiModal = () => {
-  isAiModalOpen.value = false
-  setTimeout(() => {
-    isRecordingVoice.value = false
-  }, 400)
-}
-
-const toggleVoice = () => {
-  isRecordingVoice.value = !isRecordingVoice.value
-}
-
-const normalizeAiCommand = (value) =>
-  String(value ?? '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .toLowerCase()
-    .replace(/[^a-z0-9\s]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-
-const isAiConfirmationText = (value) => new Set(['xac nhan', 'ok', 'okay', 'dong y', 'trien', 'trien khai', 'tao viec', 'gui di', 'chot']).has(normalizeAiCommand(value))
-
-const isAiCancellationText = (value) => new Set(['huy', 'cancel', 'thoi', 'bo qua', 'khong tao', 'khong tao nua', 'dung lai', 'huy task', 'huy viec']).has(normalizeAiCommand(value))
-
-const aiDisplayDate = (value) => {
-  const raw = String(value ?? '')
-  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return raw.split('-').reverse().join('/')
-  const date = new Date(raw)
-  return Number.isNaN(date.getTime()) ? '' : date.toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })
-}
-
-const formatAiConfirmedMessage = (data, draft) => {
-  const declaration = data?.declaration ?? {}
-  const startAt = declaration.workStartAt
-  const endAt = declaration.workEndAt
-  const title = declaration.title ?? draft?.title
-  const description = declaration.description ?? draft?.description
-  const date = startAt ? aiDisplayDate(startAt) : aiDisplayDate(draft?.date)
-  const startTime = startAt ? vietnamTime(startAt) : draft?.startTime
-  const endTime = endAt ? vietnamTime(endAt) : draft?.endTime
-  const point = declaration.declaredPoint ?? draft?.point
-  const status = data?.submissionError ? 'Đã tạo, chưa gửi duyệt' : declaration.status === 'PENDING_APPROVAL' ? 'Chờ duyệt' : declaration.status === 'APPROVED' ? 'Đã duyệt' : data?.alreadyConfirmed ? 'Đã xác nhận trước đó' : 'Đã tạo'
-  const lines = [data?.alreadyConfirmed ? 'Công việc đã được xác nhận:' : 'Đã xác nhận công việc:', `- Tên việc: ${title || 'Chưa có'}`]
-  if (description) lines.push(`- Mô tả: ${description}`)
-  lines.push(`- Ngày: ${date || 'Chưa có'}`, `- Giờ bắt đầu: ${startTime || 'Chưa có'}`, `- Giờ kết thúc: ${endTime || 'Chưa có'}`, `- Điểm: ${point ?? 0}`, `- Trạng thái: ${status}`)
-  return lines.join('\n')
-}
-
-const isAiProposalDisabled = (message) => {
-  const token = message?.proposal?.confirmationToken
-  return (message?.proposal?.status && message.proposal.status !== 'PENDING') || isAiTyping.value || !token || token !== activeAiConfirmationToken.value || token === aiConfirmingToken.value || confirmedAiTokens.value.includes(token) || cancelledAiTokens.value.includes(token)
-}
-
-const aiProposalActionLabel = (message) => {
-  const token = message?.proposal?.confirmationToken
-  if (message?.proposal?.status === 'CANCELLED') return 'Đã hủy'
-  if (message?.proposal?.status === 'REPLACED') return 'Đã thay thế'
-  if (message?.proposal?.status === 'CONFIRMED') return 'Đã xác nhận'
-  if (cancelledAiTokens.value.includes(token)) return 'Đã hủy'
-  if (confirmedAiTokens.value.includes(token)) return 'Đã xác nhận'
-  if (aiConfirmingToken.value === token) return 'Đang xác nhận...'
-  if (activeAiConfirmationToken.value !== token) return 'Đã thay thế'
-  return 'Xác nhận'
-}
-
-const sendAiMessage = async (text, confirmationToken = '') => {
-  const content = String(text ?? '').trim()
-  if (!content || isAiTyping.value || isAiHistoryLoading.value) return
-  const userMessage = { id: Date.now(), role: 'user', type: 'text', content }
-  const assistantMessage = reactive({
-    id: Date.now() + 1,
-    role: 'ai',
-    type: 'text',
-    content: '',
-    streaming: true,
-  })
-  aiMessages.value.push(userMessage, assistantMessage)
-  scrollAiChatToBottom()
-  isAiTyping.value = true
-  isRecordingVoice.value = false
-  aiAbortController = new AbortController()
-  let streamError = null
-
-  try {
-    await AssignmentService.streamAiChat(
-      {
-        message: content,
-        proposalToken: confirmationToken || undefined,
-      },
-      (event, data) => {
-        if (event === 'delta') {
-          assistantMessage.content += data.text ?? ''
-          scrollAiChatToBottom()
-        } else if (event === 'draft') {
-          if (data.intent === 'TASK') {
-            aiCurrentDraft.value = data
-            if (data.complete && data.confirmationToken) {
-              activeAiConfirmationToken.value = data.confirmationToken
-              assistantMessage.type = 'proposal'
-              assistantMessage.proposal = { ...data, status: 'PENDING' }
-            } else {
-              activeAiConfirmationToken.value = ''
-            }
-          }
-          scrollAiChatToBottom()
-        } else if (event === 'confirmed') {
-          const token = confirmationToken || activeAiConfirmationToken.value
-          const confirmedDraft = aiCurrentDraft.value
-          if (token && !confirmedAiTokens.value.includes(token)) confirmedAiTokens.value.push(token)
-          activeAiConfirmationToken.value = ''
-          aiCurrentDraft.value = null
-          const proposalMessage = aiMessages.value.find((message) => message.proposal?.confirmationToken === token)
-          if (proposalMessage?.proposal) proposalMessage.proposal.status = 'CONFIRMED'
-          assistantMessage.content = data.message || formatAiConfirmedMessage(data, confirmedDraft)
-          refreshResources()
-          scrollAiChatToBottom()
-        } else if (event === 'cancelled') {
-          const token = data.proposalToken || confirmationToken || activeAiConfirmationToken.value
-          if (token && !cancelledAiTokens.value.includes(token)) cancelledAiTokens.value.push(token)
-          activeAiConfirmationToken.value = ''
-          aiCurrentDraft.value = null
-          aiMessages.value.forEach((message) => {
-            if (message.proposal?.status === 'PENDING' && (!token || message.proposal.confirmationToken === token)) {
-              message.proposal.status = 'CANCELLED'
-            }
-          })
-          assistantMessage.content = data.message || (data.cancelled ? 'Đã hủy yêu cầu tạo công việc.' : 'Hiện không có công việc nào chờ xác nhận.')
-          scrollAiChatToBottom()
-        } else if (event === 'error') {
-          streamError = new Error(data.message || 'Trợ lý AI gặp lỗi.')
-        } else if (event === 'done') {
-          assistantMessage.streaming = false
-          isAiTyping.value = false
-        }
-      },
-      aiAbortController.signal,
-    )
-    if (streamError) throw streamError
-  } catch (error) {
-    if (error?.name !== 'AbortError') {
-      assistantMessage.content = error.message || 'Không thể kết nối trợ lý AI.'
-      assistantMessage.error = true
-    }
-  } finally {
-    assistantMessage.streaming = false
-    isAiTyping.value = false
-    if (aiConfirmingToken.value === confirmationToken) aiConfirmingToken.value = ''
-    aiAbortController = null
-    scrollAiChatToBottom()
-  }
-}
-
-const handleAiSubmit = () => {
-  if (isAiTyping.value) return
-  const content = aiInputText.value.trim() || (isRecordingVoice.value ? 'Ghi âm yêu cầu' : '')
-  if (!content) return
-  aiInputText.value = ''
-  const isConfirmation = isAiConfirmationText(content)
-  const isCancellation = isAiCancellationText(content)
-  const proposalToken = isConfirmation || isCancellation ? activeAiConfirmationToken.value : ''
-  if (isConfirmation && proposalToken) aiConfirmingToken.value = proposalToken
-  sendAiMessage(content, proposalToken)
-}
-
-const confirmAiProposal = (message) => {
-  if (isAiProposalDisabled(message)) return
-  const token = message.proposal.confirmationToken
-  aiConfirmingToken.value = token
-  sendAiMessage('Xác nhận', token)
-}
-
 onBeforeUnmount(() => {
   if (pollTimer) {
     clearInterval(pollTimer)
     pollTimer = null
   }
-  aiAbortController?.abort()
-  if (aiScrollFrame) window.cancelAnimationFrame(aiScrollFrame)
 })
 </script>
 
@@ -1677,6 +1386,17 @@ onBeforeUnmount(() => {
             <span class="inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[10px] font-extrabold text-white" :class="pendingApprovalCount ? 'bg-rose-500' : 'bg-zinc-400'">
               {{ pendingApprovalCount }}
             </span>
+          </Button>
+
+          <Button
+            v-if="assistant.available.value"
+            variant="outline"
+            data-testid="assignment-assistant-button"
+            @click="openAssistant"
+            class="h-9 rounded-full gap-2 border-indigo-200/60 bg-indigo-50 px-4 text-xs font-bold text-indigo-600 hover:bg-indigo-100 shrink-0"
+          >
+            <Sparkles class="h-4 w-4" />
+            Giao việc bằng AI
           </Button>
 
           <!-- Mobile Buttons (<2xl) -->

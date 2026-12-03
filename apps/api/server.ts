@@ -25,6 +25,7 @@ import { assertRuntimeConfig } from "./src/configs/runtime-config";
 import { syncMcpIndexesAtStartup } from "./src/mcp/indexes";
 import { describeMcpStartup } from "./src/configs/mcp";
 import { TOOL_REGISTRY } from "./src/mcp/registry";
+import { describeAiStartup } from "./src/assistant/config";
 
 const PORT = process.env.PORT || 8004;
 
@@ -33,6 +34,7 @@ const bootstrap = async () => {
   if (config.role !== "api")
     throw new Error("APP_ROLE must be api for the API process.");
   console.log(describeMcpStartup(TOOL_REGISTRY));
+  console.log(describeAiStartup());
   await connectDB();
   await syncMcpIndexesAtStartup("api");
   await seedDefaultAdmin();

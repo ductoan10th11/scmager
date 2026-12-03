@@ -57,6 +57,14 @@ export const REFUSED_FINGERPRINT_PREFIX = 'refused:';
 
 export const stalePreview = () => new HttpError(409, CONFIRM_MESSAGES.stale, undefined, 'STALE_PREVIEW');
 
+/**
+ * Epic 10: what binds an action to its caller's connection. An MCP grant id
+ * (ObjectId) binds `grant`; the eWork assistant passes `ai:<userId>` instead,
+ * stored in `channel` with no grant, so neither can confirm the other's actions.
+ */
+export const grantBinding = (grantId: string): { grant: string | null; channel?: string } =>
+  (/^[a-f0-9]{24}$/i.test(grantId) ? { grant: grantId } : { grant: null, channel: grantId });
+
 /** Arguments in canonical JSON form (sorted keys, no undefined) — what is stored and executed. */
 export const toCanonicalArgs = (args: unknown): Record<string, unknown> => JSON.parse(canonicalJson(args ?? {}));
 
@@ -82,7 +90,7 @@ export const createPendingAction = async (tool: ConfirmToolDefinition, args: unk
   try {
     action = await McpPendingActionModel.create({
       user: ctx.authUser.id,
-      grant: ctx.grantId,
+      ...grantBinding(ctx.grantId),
       organization: ctx.authUser.organization,
       tool: tool.name,
       entityId: entityId ?? null,
@@ -228,7 +236,7 @@ export const runConfirmAction = async (args: unknown, ctx: ToolContext, options:
       const binding = {
         _id: new Types.ObjectId(confirmToken),
         user: ctx.authUser.id,
-        grant: ctx.grantId,
+        ...grantBinding(ctx.grantId),
         organization: ctx.authUser.organization,
       };
       let action: ActionDoc | null;

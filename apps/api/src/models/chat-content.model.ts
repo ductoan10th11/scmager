@@ -13,6 +13,9 @@ const chatContentSchema = new Schema(
 
 chatContentSchema.index({ session: 1, sequence: 1 }, { unique: true });
 chatContentSchema.index({ session: 1, createdAt: -1 });
+// Epic 10: chat history (assistant and the older assignment chat alike) is kept 90 days.
+export const CHAT_CONTENT_TTL_SECONDS = 90 * 24 * 60 * 60;
+chatContentSchema.index({ createdAt: 1 }, { expireAfterSeconds: CHAT_CONTENT_TTL_SECONDS });
 
 export const ChatContentModel = models.ChatContent || model('ChatContent', chatContentSchema);
 export default ChatContentModel;

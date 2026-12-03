@@ -9,9 +9,14 @@ import mammoth from 'mammoth';
 const envPath = path.resolve(__dirname, '../../../../.env');
 dotenv.config({ path: envPath });
 
-const BASE_URL = process.env.BASE_URL || 'http://100.94.148.68:8000/v1';
-const API_KEY = process.env.API_KEY || 'expsolution_e112233';
-const MODEL = process.env.MODEL || 'qwen3.8-27b';
+const requiredEnv = (name: string) => {
+  const value = process.env[name]?.trim();
+  if (!value) throw new Error(`${name} is required (manual LLM script; see apps/api/src/assistant/config.ts).`);
+  return value;
+};
+const BASE_URL = requiredEnv('AI_BASE_URL').replace(/\/+$/, '');
+const API_KEY = requiredEnv('AI_API_KEY');
+const MODEL = requiredEnv('AI_LLM_MODEL');
 
 // Metadata chuẩn của 19 chỉ tiêu
 export const STANDARD_METRICS_META: Record<
@@ -128,7 +133,7 @@ QUY TẮC BẮT BUỘC:
         max_tokens: 2500,
       },
       {
-        headers: { Authorization: `Bearer ${API_KEY}` },
+        headers: { Authorization: `Bearer ${API_KEY}`, 'User-Agent': 'eWork-API/1.0' },
         timeout: 90000,
       }
     );

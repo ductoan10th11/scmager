@@ -18,7 +18,15 @@ export type McpPendingActionStatus = (typeof MCP_PENDING_ACTION_STATUSES)[number
 const mcpPendingActionSchema = new Schema(
   {
     user: { type: Schema.Types.ObjectId, ref: 'User', required: true },
-    grant: { type: Schema.Types.ObjectId, ref: 'McpGrant', required: true },
+    grant: {
+      type: Schema.Types.ObjectId,
+      ref: 'McpGrant',
+      // Epic 10: an assistant action has no grant; it is bound to `channel` instead.
+      required(this: { channel?: string | null }) { return !this.channel; },
+      default: null,
+    },
+    /** Epic 10: `ai:<userId>` for actions previewed in the eWork assistant; null for MCP grants. */
+    channel: { type: String, default: null },
     organization: { type: Schema.Types.ObjectId, ref: 'Organization', required: true },
     tool: { type: String, required: true },
     entityId: { type: String, default: null },

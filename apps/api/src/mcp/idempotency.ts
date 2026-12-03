@@ -110,6 +110,8 @@ const objectId = (value: string) => (Types.ObjectId.isValid(value) ? new Types.O
 export const claimIdempotency = async (scope: IdempotencyScope, leaseMs = getWriteLeaseMs()): Promise<Claim> => {
   const argsHash = argsHashOf(scope.args);
   const grant = objectId(scope.grantId);
+  // Epic 10: the assistant has no grant; its `ai:<userId>` key is kept in `channel`.
+  const channel = grant ? null : scope.grantId || null;
   const filter = { user: scope.userId, tool: scope.tool, idempotencyKey: scope.idempotencyKey };
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const now = mcpNow();
@@ -118,6 +120,7 @@ export const claimIdempotency = async (scope: IdempotencyScope, leaseMs = getWri
         ...filter,
         argsHash,
         grant,
+        channel,
         status: 'IN_PROGRESS',
         leaseUntil: new Date(now.getTime() + leaseMs),
         expiresAt: new Date(now.getTime() + MCP_IDEMPOTENCY_TTL_MS),
@@ -140,7 +143,9 @@ export const claimIdempotency = async (scope: IdempotencyScope, leaseMs = getWri
       continue;
     }
     // Review L1: a claim answers only the grant that made it (a revoked grant's outcome is not readable elsewhere).
-    if (String(existing.grant ?? '') !== String(grant ?? '')) throw (scope.otherGrantError ?? idempotencyKeyReused)();
+    if (String(existing.grant ?? existing.channel ?? '') !== String(grant ?? channel ?? '')) {
+      throw (scope.otherGrantError ?? idempotencyKeyReused)();
+    }
     if (existing.argsHash !== argsHash) throw idempotencyKeyReused();
     if (existing.status === 'DONE') {
       if (existing.error) throw storedErrorOf(existing.error);

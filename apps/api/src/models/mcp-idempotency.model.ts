@@ -20,6 +20,8 @@ const mcpIdempotencySchema = new Schema(
     idempotencyKey: { type: String, required: true },
     argsHash: { type: String, required: true },
     grant: { type: Schema.Types.ObjectId, ref: 'McpGrant', default: null },
+    /** Epic 10: `ai:<userId>` for claims of the eWork assistant (no grant). */
+    channel: { type: String, default: null },
     status: { type: String, enum: MCP_IDEMPOTENCY_STATUSES, required: true },
     leaseUntil: { type: Date, default: null },
     /** JSON of the projected success payload (`DONE`). */
