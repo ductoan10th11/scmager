@@ -1,4 +1,4 @@
-import { Types } from 'mongoose';
+import { Types, type ClientSession } from 'mongoose';
 import UserModel from '../models/user.model';
 
 export const USER_PUBLIC_SELECT = '-passwordHash -twoFactorEnabled';
@@ -77,11 +77,14 @@ export const userRepository = {
     return UserModel.create(data);
   },
 
-  save(user: any) {
-    return user.save();
+  /** `session` (null allowed) is passed only when given, e.g. inside `runMutation`. */
+  save(user: any, session?: ClientSession | null) {
+    return session === undefined ? user.save() : user.save({ session });
   },
 
-  deleteById(id: string) {
-    return UserModel.findByIdAndDelete(id);
+  deleteById(id: string, session?: ClientSession | null) {
+    return session === undefined
+      ? UserModel.findByIdAndDelete(id)
+      : UserModel.findByIdAndDelete(id, { session: session ?? undefined });
   },
 };

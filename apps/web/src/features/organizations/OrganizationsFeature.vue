@@ -1,7 +1,7 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Building2, Edit2, Loader2, Plus, Search, Trash2 } from 'lucide-vue-next'
+import { Bot, Building2, Edit2, Loader2, Plus, Search, Trash2 } from 'lucide-vue-next'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -23,6 +23,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { ORGANIZATION_TYPES, OrganizationService } from '@/features/organizations/services/organization.service'
+import { McpConnectionService } from '@/features/mcp/services/mcp-connection.service'
 
 const router = useRouter()
 const organizations = ref([])
@@ -170,7 +171,60 @@ const executeDelete = async () => {
   }
 }
 
-onMounted(fetchOrganizations)
+// MCP (Claude) per organization: this page is ADMIN-only, the switch uses the existing admin API (Story 8.11).
+const mcpEnabledById = ref({})
+const mcpServerEnabled = ref(true)
+const mcpLoaded = ref(false)
+const mcpTogglingId = ref(null)
+const mcpMessage = ref('')
+const mcpError = ref('')
+const mcpOrganizationToDisable = ref(null)
+const isMcpConfirmOpen = ref(false)
+
+const fetchMcpStatus = async () => {
+  try {
+    const res = await McpConnectionService.list({ status: 'ACTIVE', limit: 1 })
+    mcpEnabledById.value = Object.fromEntries((res?.organizations ?? []).map((org) => [org.id, Boolean(org.mcpEnabled)]))
+    mcpServerEnabled.value = res?.serverEnabled !== false
+    mcpLoaded.value = true
+  } catch {
+    mcpLoaded.value = false
+  }
+}
+
+const applyMcp = async (organization, enabled) => {
+  mcpTogglingId.value = organization._id
+  mcpError.value = ''
+  mcpMessage.value = ''
+  try {
+    const result = await McpConnectionService.setEnabled(organization._id, enabled)
+    mcpEnabledById.value = { ...mcpEnabledById.value, [organization._id]: Boolean(result?.enabled) }
+    isMcpConfirmOpen.value = false
+    mcpMessage.value = result?.enabled
+      ? `Đã bật MCP cho ${organization.name}. Người dùng có thể kết nối Claude.`
+      : `Đã tắt MCP cho ${organization.name}. ${result?.notified || 0} người dùng đang kết nối đã được thông báo; kết nối không bị thu hồi.`
+  } catch (error) {
+    mcpError.value = error.message || 'Không thể thay đổi cấu hình MCP.'
+  } finally {
+    mcpTogglingId.value = null
+  }
+}
+
+const toggleMcp = (organization) => {
+  if (mcpTogglingId.value || !mcpServerEnabled.value) return
+  if (mcpEnabledById.value[organization._id]) {
+    mcpOrganizationToDisable.value = organization
+    mcpError.value = ''
+    isMcpConfirmOpen.value = true
+  } else {
+    applyMcp(organization, true)
+  }
+}
+
+onMounted(() => {
+  fetchOrganizations()
+  fetchMcpStatus()
+})
 </script>
 
 <template>
@@ -218,6 +272,11 @@ onMounted(fetchOrganizations)
     </header>
 
     <main class="flex-1 overflow-auto p-6">
+      <p v-if="mcpMessage" class="mb-3 rounded-xl bg-emerald-50 border border-emerald-100 px-4 py-3 text-sm font-medium text-emerald-700" role="status" data-testid="org-mcp-message">{{ mcpMessage }}</p>
+      <p v-if="mcpError && !isMcpConfirmOpen" class="mb-3 rounded-xl bg-rose-50 border border-rose-100 px-4 py-3 text-sm font-medium text-rose-600" role="alert" data-testid="org-mcp-error">{{ mcpError }}</p>
+      <p v-if="mcpLoaded && !mcpServerEnabled" class="mb-3 rounded-xl bg-amber-50 border border-amber-100 px-4 py-3 text-sm font-medium text-amber-800" data-testid="org-mcp-server-off">
+        MCP đang tắt trên toàn hệ thống (MCP_ENABLED), nên chưa bật được cho từng tổ chức.
+      </p>
       <div v-if="loading" class="h-64 flex items-center justify-center text-zinc-400">
         <Loader2 class="w-8 h-8 animate-spin" />
       </div>
@@ -279,6 +338,35 @@ onMounted(fetchOrganizations)
               </button>
             </div>
             
+            <div v-if="mcpLoaded" class="flex items-center gap-2" @click.stop data-testid="org-mcp">
+              <span class="text-xs font-semibold flex items-center gap-1" :class="mcpEnabledById[organization._id] ? 'text-violet-600' : 'text-zinc-400'">
+                <Bot class="w-3.5 h-3.5" />
+                {{ mcpEnabledById[organization._id] ? 'MCP bật' : 'MCP tắt' }}
+              </span>
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="Boolean(mcpEnabledById[organization._id])"
+                :aria-label="mcpEnabledById[organization._id] ? `Tắt MCP cho ${organization.name}` : `Bật MCP cho ${organization.name}`"
+                :title="mcpServerEnabled ? 'Cho phép người dùng của tổ chức kết nối Claude (MCP)' : 'MCP đang tắt trên toàn hệ thống'"
+                :disabled="!mcpServerEnabled || mcpTogglingId === organization._id"
+                :class="[
+                  'relative inline-flex h-6 w-11 shrink-0 items-center rounded-full p-[2px] transition-colors duration-200',
+                  mcpEnabledById[organization._id] ? 'bg-violet-600' : 'bg-zinc-200',
+                  'disabled:cursor-not-allowed disabled:opacity-50'
+                ]"
+                data-testid="org-mcp-toggle"
+                @click.stop="toggleMcp(organization)"
+              >
+                <span
+                  :class="[
+                    'inline-block h-5 w-5 rounded-full bg-white shadow-md transition-transform duration-200',
+                    mcpEnabledById[organization._id] ? 'translate-x-5' : 'translate-x-0'
+                  ]"
+                />
+              </button>
+            </div>
+
             <div class="w-px h-6 bg-zinc-200 hidden sm:block"></div>
             
             <div class="flex gap-1 shrink-0">
@@ -360,6 +448,23 @@ onMounted(fetchOrganizations)
           <Button @click="handleSubmit" :disabled="isSubmitting" class="rounded-full font-bold px-6 shadow-md bg-blue-600 hover:bg-blue-700 text-white shadow-blue-600/20">
             <Loader2 v-if="isSubmitting" class="w-4 h-4 mr-2 animate-spin" />
             {{ dialogMode === 'create' ? 'Tạo tổ chức' : 'Lưu thay đổi' }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <Dialog v-model:open="isMcpConfirmOpen">
+      <DialogContent class="sm:max-w-[440px] !rounded-[32px] p-6 shadow-2xl !fixed !left-1/2 !top-1/2 !-translate-x-1/2 !-translate-y-1/2">
+        <DialogHeader data-testid="org-mcp-confirm">
+          <DialogTitle>Tắt MCP cho {{ mcpOrganizationToDisable?.name }}?</DialogTitle>
+          <DialogDescription>Mọi lệnh gọi của Claude trong tổ chức bị chặn trong tối đa 5 giây. Kết nối không bị thu hồi; người đang kết nối được thông báo.</DialogDescription>
+        </DialogHeader>
+        <p v-if="mcpError" class="p-3 rounded-xl bg-rose-50 border border-rose-100 text-sm font-medium text-rose-600" role="alert">{{ mcpError }}</p>
+        <DialogFooter class="mt-4 gap-3 sm:space-x-3">
+          <Button variant="outline" @click="isMcpConfirmOpen = false" :disabled="Boolean(mcpTogglingId)" class="rounded-full font-bold px-6 border-zinc-200">Hủy</Button>
+          <Button variant="destructive" @click="applyMcp(mcpOrganizationToDisable, false)" :disabled="Boolean(mcpTogglingId)" class="rounded-full font-bold px-6 shadow-md" data-testid="org-mcp-confirm-disable">
+            <Loader2 v-if="mcpTogglingId" class="w-4 h-4 mr-2 animate-spin" />
+            Tắt MCP
           </Button>
         </DialogFooter>
       </DialogContent>

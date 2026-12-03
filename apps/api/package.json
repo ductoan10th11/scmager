@@ -12,10 +12,13 @@
     "start": "node dist/server.js",
     "start:worker": "node dist/worker.js",
     "migrate:tenant-scope": "node dist/src/scripts/migrate-tenant-scope.js",
-    "test": "tsx --test --experimental-test-coverage src/test/*.test.ts",
-    "test:ci": "tsx --test src/test/*.test.ts"
+    "test": "MCP_ENABLED=false MONGO_RS_REQUIRED=true tsx --test --experimental-test-coverage src/test/*.test.ts",
+    "test:ci": "MCP_ENABLED=false MONGO_RS_REQUIRED=true tsx --test src/test/*.test.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/express": "2.0.2",
+    "@modelcontextprotocol/node": "2.1.2",
+    "@modelcontextprotocol/server": "2.4.0",
     "@types/multer": "^2.2.0",
     "axios": "^1.18.1",
     "axios-cookiejar-support": "^7.0.0",
@@ -31,13 +34,15 @@
     "pdf-parse": "^2.4.5",
     "playwright": "^1.61.1",
     "socket.io": "^4.8.3",
-    "tough-cookie": "^6.0.2"
+    "tough-cookie": "^6.0.2",
+    "zod": "^4.2.0"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/node": "^26.1.0",
     "@types/pdf-parse": "^1.1.5",
+    "mongodb-memory-server": "^11.4.0",
     "tsx": "^4.22.5",
     "typescript": "^6.0.3"
   }

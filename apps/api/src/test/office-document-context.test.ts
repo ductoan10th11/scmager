@@ -174,17 +174,37 @@ test("incoming ingest refuses a task that has no processing deadline", async () 
   }
 });
 
-test("outgoing ingest refuses standalone product without score or rework count", async () => {
+test("outgoing ingest records a standalone product even without score or rework count", async () => {
   const originalFindOne = OfficeDocumentContextModel.findOne;
   const originalCreate = OfficeDocumentContextModel.create;
-  let createCalled = false;
+  const originalFindOneAndUpdate = OfficeDocumentContextModel.findOneAndUpdate;
+  const originalUserFind = UserModel.find;
+  const originalDepartmentFind = DepartmentModel.find;
+  const originalDepartmentFindOne = DepartmentModel.findOne;
+  let created = false;
   OfficeDocumentContextModel.findOne = (() => ({
     select: () => ({ lean: async () => null }),
   })) as unknown as typeof OfficeDocumentContextModel.findOne;
-  OfficeDocumentContextModel.create = (async () => {
-    createCalled = true;
-    throw new Error("create must not be called for unscored standalone product");
+  OfficeDocumentContextModel.findOneAndUpdate = (async () => null) as unknown as typeof OfficeDocumentContextModel.findOneAndUpdate;
+  OfficeDocumentContextModel.create = (async (doc: any) => {
+    created = true;
+    return { ...doc, _id: "new-prod-id" };
   }) as unknown as typeof OfficeDocumentContextModel.create;
+  UserModel.find = (() => ({
+    select: () => ({
+      limit: () => ({ lean: async () => [] }),
+      lean: async () => [],
+    }),
+    lean: async () => [],
+  })) as unknown as typeof UserModel.find;
+  DepartmentModel.find = (() => ({
+    select: () => ({ lean: async () => [] }),
+    lean: async () => [],
+  })) as unknown as typeof DepartmentModel.find;
+  DepartmentModel.findOne = (() => ({
+    select: () => ({ lean: async () => null }),
+    lean: async () => null,
+  })) as unknown as typeof DepartmentModel.findOne;
   try {
     const result = await upsertOfficeDocumentContext({
       ...payload,
@@ -194,13 +214,15 @@ test("outgoing ingest refuses standalone product without score or rework count",
       point: null,
       reworkCount: 0,
     });
-    assert.equal(result.data, null);
-    assert.equal(result.skipped, true);
-    assert.equal(result.reason, "STANDALONE_WITHOUT_SCORE_OR_REWORK");
-    assert.equal(createCalled, false);
+    assert.equal(created, true);
+    assert.equal(result.data?.id, "new-prod-id");
   } finally {
     OfficeDocumentContextModel.findOne = originalFindOne;
     OfficeDocumentContextModel.create = originalCreate;
+    OfficeDocumentContextModel.findOneAndUpdate = originalFindOneAndUpdate;
+    UserModel.find = originalUserFind;
+    DepartmentModel.find = originalDepartmentFind;
+    DepartmentModel.findOne = originalDepartmentFindOne;
   }
 });
 

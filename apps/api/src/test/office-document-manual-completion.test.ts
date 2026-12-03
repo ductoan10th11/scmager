@@ -14,6 +14,10 @@ import {
   undoOfficeDocumentManualCompletionService,
 } from "../services/office-document-manual-completion.service";
 import { effectiveOfficeDocumentOwnerId } from "../services/office-document-owner.service";
+import { stubOfficeDocumentMutations } from "./helpers/office-mutation-stubs";
+
+// Story 9.1: the writes run in runMutation with an AuditLog row; no Mongo here.
+const audits = stubOfficeDocumentMutations();
 
 const documentId = "507f1f77bcf86cd799439031";
 const organization = "507f1f77bcf86cd799439032";
@@ -270,3 +274,18 @@ test("an invalid score or rework count is refused", async () => {
   }
 });
 
+
+test("completing and undoing each leave one audit row on the task (Story 9.1)", async () => {
+  audits.length = 0;
+  await run(task(), () => completeOfficeDocumentManuallyService(actorOf("OFFICE_CHIEF"), documentId, { score: 2 }));
+  await run(task({ businessCompletion: { completed: true, evidenceType: "MANUAL" } }), () =>
+    undoOfficeDocumentManualCompletionService(actorOf("OFFICE_CHIEF"), documentId));
+  assert.deepEqual(audits.map((row) => [row.action, row.entityModel, String(row.entityId)]), [
+    ["OFFICE_DOCUMENT_MANUALLY_COMPLETED", "IncomingDocument", documentId],
+    ["OFFICE_DOCUMENT_MANUAL_COMPLETION_UNDONE", "IncomingDocument", documentId],
+  ]);
+  assert.equal(audits[0].metadata.score, 2);
+  // A refused call audits nothing.
+  await assert.rejects(run(task(), () => completeOfficeDocumentManuallyService(actorOf("SPECIALIST"), documentId, {})));
+  assert.equal(audits.length, 2);
+});

@@ -1,4 +1,4 @@
-import mongoose, { isValidObjectId } from 'mongoose';
+import { isValidObjectId } from 'mongoose';
 import { DepartmentModel, OfficeDocumentContextModel, WorkDeclarationModel } from '../models';
 import { workDeclarationRepository } from '../repositories/work-declaration.repository';
 import { userRepository } from '../repositories/user.repository';
@@ -12,6 +12,7 @@ import {
   markWorkDeclarationNotificationsRead,
 } from './notification.service';
 import { AuditLogModel } from '../models/audit-log.model';
+import { runMutation, type MutationSession } from '../utils/run-mutation';
 import { effectiveOfficeDocumentOwnerId } from './office-document-owner.service';
 import { isOfficeDocumentNotRequired } from './office-document-not-required-state.service';
 import { emitWorkDeclarationChanged } from '../realtime/ingest.socket';
@@ -39,30 +40,13 @@ const isElevatedOverride = async (actor: AuthUser, ownerId: string, organization
   return Number(actor.role.level) < Number((owner as any).role?.level);
 };
 const scheduleLocks = new Map<string, Promise<void>>();
-type WorkMutationSession = mongoose.ClientSession | null;
-
-const isTransactionUnsupported = (error: unknown) => /transaction numbers are only allowed on a replica set member or mongos|transaction support is not available/i
-  .test(error instanceof Error ? error.message : String(error));
+type WorkMutationSession = MutationSession;
 
 /**
- * Uses a transaction when MongoDB supports it. Local/legacy deployments may
- * be a standalone mongod; in that case mutations still run safely in order
- * with the existing process schedule lock and optimistic revision checks.
+ * Kept for existing callers; the runner lives in `utils/run-mutation.ts` (AD-45).
+ * Standalone mongod still falls back to a non-transactional run unless MCP is enabled.
  */
-export const runWorkDeclarationMutation = async <T>(operation: (session: WorkMutationSession) => Promise<T>): Promise<T> => {
-  const session = await mongoose.startSession();
-  try {
-    let result: T | undefined;
-    await session.withTransaction(async () => { result = await operation(session); });
-    if (result === undefined) throw conflict('Workflow transaction did not complete.');
-    return result;
-  } catch (error) {
-    if (!isTransactionUnsupported(error)) throw error;
-    return operation(null);
-  } finally {
-    await session.endSession();
-  }
-};
+export const runWorkDeclarationMutation = runMutation;
 
 const withScheduleLock = async <T>(userId: string, operation: () => Promise<T>) => {
   const previous = scheduleLocks.get(userId) ?? Promise.resolve();
@@ -401,14 +385,196 @@ const saveRevisioned = async (declaration: any, session: WorkMutationSession) =>
   await declaration.save({ session: session ?? undefined });
 };
 
+/**
+ * Post-commit side effect (realtime push, closing read reminders): the write
+ * already committed, so a failure here is logged and never thrown — otherwise
+ * the caller would see an error for a write that happened (an MCP call would
+ * end `UNKNOWN_OUTCOME`, AD-43).
+ */
+const afterCommit = async (step: string, work: () => unknown) => {
+  try {
+    await work();
+  } catch (error) {
+    console.error('Work declaration post-commit step failed:', { step, message: (error as Error)?.message });
+  }
+};
+
 const emitDeclarationChanged = (declaration: any) => {
   const organizationId = idOf(declaration.organization);
   if (!organizationId) return;
-  emitWorkDeclarationChanged(organizationId, {
-    id: idOf(declaration._id),
-    status: declaration.status,
-    updatedAt: new Date().toISOString(),
-  });
+  try {
+    emitWorkDeclarationChanged(organizationId, {
+      id: idOf(declaration._id),
+      status: declaration.status,
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (error) {
+    console.error('Work declaration post-commit step failed:', { step: 'emit', message: (error as Error)?.message });
+  }
+};
+
+// ---------------------------------------------------------------------------
+// Action checks shared by the mutations below and by the MCP preview (AD-42):
+// one copy of each permission/state rule, so a preview refuses exactly what
+// the web refuses, with the same error, and writes nothing.
+// ---------------------------------------------------------------------------
+
+const assertPendingApprovalDecision = async (actor: AuthUser, current: any) => {
+  if (current.status !== 'PENDING_APPROVAL') throw conflict('Work declaration is not pending approval.');
+  if (idOf(current.approval?.currentApprover) !== actor.id && !(await canApproveOpenRequest(actor, current))) throw forbidden('You are not an eligible approver.');
+};
+
+const assertCurrentApproverOrElevated = async (actor: AuthUser, current: any, approverId: unknown, message: string) => {
+  if (idOf(approverId) !== actor.id
+    && !(await isElevatedOverride(actor, idOf(current.createdBy), idOf(current.organization)))) {
+    throw forbidden(message);
+  }
+};
+
+const assertCanForwardDeclaration = async (actor: AuthUser, current: any, targetId: string) => {
+  if (!['PENDING_APPROVAL', 'PENDING_COMPLETION'].includes(current.status)) throw conflict('Work declaration is not pending approval.');
+  await assertCurrentApproverOrElevated(actor, current, current.approval?.currentApprover, 'You are not the current approver.');
+  return ensureForwardTarget(actor, targetId);
+};
+
+const assertPendingCompletionDecision = async (actor: AuthUser, current: any) => {
+  if (current.status !== 'PENDING_COMPLETION') throw conflict('Work result is not pending confirmation.');
+  await assertCurrentApproverOrElevated(actor, current, current.approval?.currentApprover, 'You are not the current approver.');
+};
+
+const assertPendingPointAdjustmentDecision = async (actor: AuthUser, current: any) => {
+  const adjustment = current.pointAdjustment;
+  if (adjustment?.status !== 'PENDING') throw conflict('Point adjustment is not pending approval.');
+  await assertCurrentApproverOrElevated(actor, current, adjustment.currentApprover, 'You are not the current point adjustment approver.');
+  return adjustment;
+};
+
+const resolvePointAdjustmentDecision = (adjustment: any, body: Record<string, unknown>) => {
+  const hasPointDecision = adjustment.requestedPoint !== null && adjustment.requestedPoint !== undefined;
+  const hasReworkDecision = adjustment.requestedReworkCount !== null && adjustment.requestedReworkCount !== undefined;
+  const approvedPoint = hasPointDecision
+    ? (body.approvedPoint === undefined ? parsePoint(adjustment.requestedPoint, 'requestedPoint') : parsePoint(body.approvedPoint, 'approvedPoint'))
+    : null;
+  const approvedReworkCount = hasReworkDecision
+    ? (body.approvedReworkCount === undefined ? parseReworkCount(adjustment.requestedReworkCount, 'requestedReworkCount') : parseReworkCount(body.approvedReworkCount, 'approvedReworkCount'))
+    : null;
+  return { hasPointDecision, hasReworkDecision, approvedPoint, approvedReworkCount };
+};
+
+const parseScheduleBody = (body: Record<string, unknown>) => {
+  const workStartAt = parseWorkDateTime(body.workStartAt);
+  const workEndAt = parseWorkDateTime(body.workEndAt);
+  if (Number.isNaN(workStartAt.getTime())) throw badRequest('workStartAt must be a valid date.');
+  if (Number.isNaN(workEndAt.getTime())) throw badRequest('workEndAt must be a valid date.');
+  if (workEndAt <= workStartAt) throw badRequest('workEndAt must be after workStartAt.');
+  return { workStartAt, workEndAt };
+};
+
+const assertCanReschedule = async (
+  actor: AuthUser,
+  current: any,
+  declarationId: string,
+  workStartAt: Date,
+  workEndAt: Date,
+  session?: WorkMutationSession,
+) => {
+  const status = String(current.status);
+  if (!['DRAFT', 'RETURNED', 'APPROVED', 'PENDING_COMPLETION', 'COMPLETED'].includes(status)) {
+    throw conflict('Cancelled or pending-approval work cannot be rescheduled.');
+  }
+  // Work that already reached the completion stage carries settled KPI, so
+  // only a leader may correct its schedule — typically when the specialist
+  // did the work on time but declared it late.
+  if (['PENDING_COMPLETION', 'COMPLETED'].includes(status) && isSpecialist(actor)) {
+    throw forbidden('Only a leader can reschedule work that is already completed.');
+  }
+  const ownerId = idOf(current.createdBy);
+  const organization = idOf(current.organization);
+  const policy = await getEffectiveWorkPolicy(organization);
+  await ensureNoScheduleOverlap(organization, ownerId, workStartAt, workEndAt, declarationId, session);
+  await ensureDailyCapacity(organization, ownerId, workStartAt, workEndAt, policy, declarationId, session);
+  return { status, ownerId, organization };
+};
+
+const assertCanCancel = (actor: AuthUser, current: any) => {
+  const isCreator = idOf(current.createdBy) === actor.id;
+  const isAssignee = idOf(current.assignedTo) === actor.id;
+  const isAssignedBy = idOf(current.assignedBy) === actor.id;
+  if (!isCreator && !isAssignee && !isAssignedBy && !isAdmin(actor)) throw forbidden('Only the creator or assignee can cancel this declaration.');
+  if (!['DRAFT', 'RETURNED', 'PENDING_APPROVAL'].includes(current.status)) throw conflict('Approved declarations cannot be cancelled.');
+};
+
+export type WorkDeclarationPreviewAction =
+  | 'reschedule'
+  | 'cancel'
+  | 'approve'
+  | 'return'
+  | 'forward'
+  | 'confirmCompletion'
+  | 'returnCompletion'
+  | 'approvePointAdjustment'
+  | 'rejectPointAdjustment'
+  | 'forwardPointAdjustment';
+
+/**
+ * Read-only dry run of a leader action for the MCP preview (AD-42): parses
+ * the body and runs the same checks, in the same order and with the same
+ * errors, as the matching service below (except the `revision` CAS, which the
+ * confirm step carries). Returns the populated declaration plus what the
+ * action resolves (forward target, point decision, new schedule). Writes
+ * nothing.
+ */
+export const previewWorkDeclarationActionService = async (
+  actor: AuthUser,
+  id: unknown,
+  action: WorkDeclarationPreviewAction,
+  body: Record<string, unknown>,
+) => {
+  const declarationId = assertObjectId(id, 'id');
+  const schedule = action === 'reschedule' ? parseScheduleBody(body) : null;
+  const targetId = action === 'forward' || action === 'forwardPointAdjustment' ? assertObjectId(body.approverId, 'approverId') : null;
+  if (['return', 'forward', 'returnCompletion', 'rejectPointAdjustment', 'forwardPointAdjustment'].includes(action)) normalizeText(body.note, 'note', true);
+  else normalizeText(body.note, 'note');
+
+  const current: any = await reload(declarationId);
+  ensureDeclarationAccess(actor, current);
+  let target: any = null;
+  let decision: { approvedPoint: number | null; approvedReworkCount: number | null } | null = null;
+  switch (action) {
+    case 'reschedule':
+      await assertCanReschedule(actor, current, declarationId, schedule!.workStartAt, schedule!.workEndAt);
+      break;
+    case 'cancel':
+      assertCanCancel(actor, current);
+      break;
+    case 'approve':
+    case 'return':
+      await assertPendingApprovalDecision(actor, current);
+      break;
+    case 'forward':
+      target = await assertCanForwardDeclaration(actor, current, targetId!);
+      break;
+    case 'confirmCompletion':
+    case 'returnCompletion':
+      await assertPendingCompletionDecision(actor, current);
+      break;
+    case 'approvePointAdjustment': {
+      const adjustment = await assertPendingPointAdjustmentDecision(actor, current);
+      const resolved = resolvePointAdjustmentDecision(adjustment, body);
+      decision = { approvedPoint: resolved.approvedPoint, approvedReworkCount: resolved.approvedReworkCount };
+      break;
+    }
+    case 'rejectPointAdjustment':
+      await assertPendingPointAdjustmentDecision(actor, current);
+      break;
+    case 'forwardPointAdjustment':
+      await assertPendingPointAdjustmentDecision(actor, current);
+      target = await ensureForwardTarget(actor, targetId!);
+      break;
+    default:
+      throw badRequest('Unknown action.');
+  }
+  return { data: current, target, decision, schedule };
 };
 
 export const listWorkDeclarationsService = async (actor: AuthUser, query: Record<string, unknown>) => {
@@ -545,7 +711,8 @@ export const getWorkDeclarationService = async (actor: AuthUser, id: unknown) =>
   return { data: declaration };
 };
 
-export const createWorkDeclarationService = async (actor: AuthUser, body: Record<string, unknown>) => {
+/** Validation and permission checks of a create, before any write (shared with the MCP assignment preview). */
+const prepareWorkDeclarationCreate = async (actor: AuthUser, body: Record<string, unknown>) => {
   const payload = parseDeclarationPayload(body);
   const rawAssigneeIds = Array.isArray(body.assigneeIds)
     ? body.assigneeIds
@@ -569,6 +736,54 @@ export const createWorkDeclarationService = async (actor: AuthUser, body: Record
     if (!source) throw notFound('Source document not found.');
     assertSourceDocumentCanBeLinked(source, uniqueOwners[0].id);
   }
+  return { payload, uniqueOwners, sourceDocument };
+};
+
+/**
+ * Read-only dry run of an assignment for the MCP preview (AD-42): the same
+ * validation, permission, source-task, overlap and daily-capacity checks as
+ * `createWorkDeclarationService`, with the same errors; returns the
+ * recipients (public user records), the parsed work and the source task.
+ * Writes nothing.
+ */
+export const previewWorkDeclarationAssignmentService = async (actor: AuthUser, body: Record<string, unknown>) => {
+  const { payload, uniqueOwners, sourceDocument } = await prepareWorkDeclarationCreate(actor, body);
+  if (sourceDocument) {
+    const duplicate = await WorkDeclarationModel.findOne({ sourceDocument, status: { $ne: 'CANCELLED' } }).select('_id status').lean();
+    if (duplicate) {
+      throw conflict('Nhiệm vụ nguồn đã được liên kết với một công việc khác.', {
+        workDeclarationId: idOf(duplicate),
+        status: (duplicate as any).status,
+      });
+    }
+  }
+  const recipients = [] as any[];
+  for (const owner of uniqueOwners) {
+    const policy = await getEffectiveWorkPolicy(owner.organization);
+    await ensureNoScheduleOverlap(owner.organization, owner.id, payload.workStartAt, payload.workEndAt);
+    await ensureDailyCapacity(owner.organization, owner.id, payload.workStartAt, payload.workEndAt, policy);
+    recipients.push(await userRepository.findPublicById(owner.id));
+  }
+  return { payload, sourceDocument, recipients };
+};
+
+/**
+ * What an assignment depends on for each recipient (AD-53 fingerprint):
+ * `{id, status, organization, department}` as stored now; a missing user is
+ * `status: null`. A recipient locked or moved after the preview changes it.
+ */
+export const readAssignmentRecipientStatesService = async (ids: readonly string[]) => Promise.all(ids.map(async (id) => {
+  const user: any = isValidObjectId(id) ? await userRepository.findById(id).select('_id status organization department').lean() : null;
+  return {
+    id: String(id),
+    status: user ? String(user.status ?? '') : null,
+    organization: user ? idOf(user.organization) || null : null,
+    department: user ? idOf(user.department) || null : null,
+  };
+}));
+
+export const createWorkDeclarationService = async (actor: AuthUser, body: Record<string, unknown>) => {
+  const { payload, uniqueOwners, sourceDocument } = await prepareWorkDeclarationCreate(actor, body);
   const now = new Date();
   const lockOwners = [...uniqueOwners].sort((left, right) => left.id.localeCompare(right.id));
   const createAll = async (index: number): Promise<any[]> => {
@@ -722,29 +937,11 @@ export const rescheduleWorkDeclarationService = async (
 ) => {
   const declarationId = assertObjectId(id, 'id');
   const revision = expectedRevision(body);
-  const workStartAt = parseWorkDateTime(body.workStartAt);
-  const workEndAt = parseWorkDateTime(body.workEndAt);
-  if (Number.isNaN(workStartAt.getTime())) throw badRequest('workStartAt must be a valid date.');
-  if (Number.isNaN(workEndAt.getTime())) throw badRequest('workEndAt must be a valid date.');
-  if (workEndAt <= workStartAt) throw badRequest('workEndAt must be after workStartAt.');
+  const { workStartAt, workEndAt } = parseScheduleBody(body);
 
   const declaration = await runWorkDeclarationMutation(async (session) => {
     const current = await loadCurrentForMutation(actor, declarationId, revision, session);
-    const status = String((current as any).status);
-    if (!['DRAFT', 'RETURNED', 'APPROVED', 'PENDING_COMPLETION', 'COMPLETED'].includes(status)) {
-      throw conflict('Cancelled or pending-approval work cannot be rescheduled.');
-    }
-    // Work that already reached the completion stage carries settled KPI, so
-    // only a leader may correct its schedule — typically when the specialist
-    // did the work on time but declared it late.
-    if (['PENDING_COMPLETION', 'COMPLETED'].includes(status) && isSpecialist(actor)) {
-      throw forbidden('Only a leader can reschedule work that is already completed.');
-    }
-    const ownerId = idOf((current as any).createdBy);
-    const organization = idOf((current as any).organization);
-    const policy = await getEffectiveWorkPolicy(organization);
-    await ensureNoScheduleOverlap(organization, ownerId, workStartAt, workEndAt, declarationId, session);
-    await ensureDailyCapacity(organization, ownerId, workStartAt, workEndAt, policy, declarationId, session);
+    const { status, ownerId, organization } = await assertCanReschedule(actor, current, declarationId, workStartAt, workEndAt, session);
     const previousStartAt = (current as any).workStartAt;
     const previousEndAt = (current as any).workEndAt;
     Object.assign(current, { workStartAt, workEndAt, durationMinutes: Math.max(1, Math.round((workEndAt.getTime() - workStartAt.getTime()) / 60_000)) });
@@ -804,8 +1001,7 @@ export const approveWorkDeclarationService = async (actor: AuthUser, id: unknown
   const hasEdits = editableFields.some((field) => Object.prototype.hasOwnProperty.call(body, field));
   const declaration = await runWorkDeclarationMutation(async (session) => {
     const current = await loadCurrentForMutation(actor, declarationId, revision, session);
-    if ((current as any).status !== 'PENDING_APPROVAL') throw conflict('Work declaration is not pending approval.');
-    if (idOf((current as any).approval?.currentApprover) !== actor.id && !(await canApproveOpenRequest(actor, current))) throw forbidden('You are not an eligible approver.');
+    await assertPendingApprovalDecision(actor, current);
     const editedPayload = hasEdits ? parseDeclarationPayload({
       title: body.title ?? (current as any).title, description: body.description ?? (current as any).description,
       workStartAt: body.workStartAt ?? (current as any).workStartAt, workEndAt: body.workEndAt ?? (current as any).workEndAt,
@@ -827,7 +1023,7 @@ export const approveWorkDeclarationService = async (actor: AuthUser, id: unknown
     await enqueueWorkDeclarationNotification({ session, recipient: ownerId, actor: actor.id, type: 'WORK_DECLARATION_APPROVED', title: 'Công việc đã được duyệt', message: current.title, entityId: declarationId, organizationId: organization, revision: current.revision });
     return current;
   });
-  await markAllWorkDeclarationNotificationsRead(declarationId);
+  await afterCommit('mark-read', () => markAllWorkDeclarationNotificationsRead(declarationId));
   emitDeclarationChanged(declaration);
   return { data: await reload(declarationId) };
 };
@@ -838,8 +1034,7 @@ export const returnWorkDeclarationService = async (actor: AuthUser, id: unknown,
   const note = normalizeText(body.note, 'note', true) as string;
   const declaration = await runWorkDeclarationMutation(async (session) => {
     const current = await loadCurrentForMutation(actor, declarationId, revision, session);
-    if (current.status !== 'PENDING_APPROVAL') throw conflict('Work declaration is not pending approval.');
-    if (idOf(current.approval?.currentApprover) !== actor.id && !(await canApproveOpenRequest(actor, current))) throw forbidden('You are not an eligible approver.');
+    await assertPendingApprovalDecision(actor, current);
     const now = new Date(); const ownerId = idOf(current.createdBy); const organization = idOf(current.organization);
     current.status = 'RETURNED'; current.approval.currentApprover = null; current.approval.openToHigher = false; current.approval.returnedAt = now;
     current.approval.history.push({ action: 'RETURNED', actor: actor.id, fromApprover: actor.id, toApprover: ownerId, note, actedAt: now });
@@ -848,7 +1043,7 @@ export const returnWorkDeclarationService = async (actor: AuthUser, id: unknown,
     await enqueueWorkDeclarationNotification({ session, recipient: ownerId, actor: actor.id, type: 'WORK_DECLARATION_RETURNED', title: 'Công việc cần bổ sung', message: current.title, entityId: declarationId, organizationId: organization, revision: current.revision, metadata: { note } });
     return current;
   });
-  await markAllWorkDeclarationNotificationsRead(declarationId);
+  await afterCommit('mark-read', () => markAllWorkDeclarationNotificationsRead(declarationId));
   emitDeclarationChanged(declaration);
   return { data: await reload(declarationId) };
 };
@@ -860,12 +1055,7 @@ export const forwardWorkDeclarationService = async (actor: AuthUser, id: unknown
   const note = normalizeText(body.note, 'note', true) as string;
   const declaration = await runWorkDeclarationMutation(async (session) => {
     const current = await loadCurrentForMutation(actor, declarationId, revision, session);
-    if (!['PENDING_APPROVAL', 'PENDING_COMPLETION'].includes(current.status)) throw conflict('Work declaration is not pending approval.');
-    if (idOf(current.approval?.currentApprover) !== actor.id
-      && !(await isElevatedOverride(actor, idOf(current.createdBy), idOf(current.organization)))) {
-      throw forbidden('You are not the current approver.');
-    }
-    await ensureForwardTarget(actor, targetId);
+    await assertCanForwardDeclaration(actor, current, targetId);
     const now = new Date();
     current.approval.currentApprover = targetId;
     current.approval.history.push({ action: 'FORWARDED', actor: actor.id, fromApprover: actor.id, toApprover: targetId, note, actedAt: now });
@@ -874,7 +1064,7 @@ export const forwardWorkDeclarationService = async (actor: AuthUser, id: unknown
     await enqueueWorkDeclarationNotification({ session, recipient: targetId, actor: actor.id, type: 'WORK_DECLARATION_FORWARDED', title: 'Công việc được chuyển duyệt', message: current.title, entityId: declarationId, organizationId: idOf(current.organization), revision: current.revision, metadata: { note } });
     return current;
   });
-  await markWorkDeclarationNotificationsRead(actor.id, declarationId);
+  await afterCommit('mark-read', () => markWorkDeclarationNotificationsRead(actor.id, declarationId));
   emitDeclarationChanged(declaration);
   return { data: await reload(declarationId) };
 };
@@ -941,20 +1131,8 @@ export const approveWorkDeclarationPointAdjustmentService = async (
   const revision = expectedRevision(body);
   const declaration = await runWorkDeclarationMutation(async (session) => {
     const current = await loadCurrentForMutation(actor, declarationId, revision, session);
-    const adjustment = current.pointAdjustment;
-    if (adjustment?.status !== 'PENDING') throw conflict('Point adjustment is not pending approval.');
-    if (idOf(adjustment.currentApprover) !== actor.id
-      && !(await isElevatedOverride(actor, idOf(current.createdBy), idOf(current.organization)))) {
-      throw forbidden('You are not the current point adjustment approver.');
-    }
-    const hasPointDecision = adjustment.requestedPoint !== null && adjustment.requestedPoint !== undefined;
-    const hasReworkDecision = adjustment.requestedReworkCount !== null && adjustment.requestedReworkCount !== undefined;
-    const approvedPoint = hasPointDecision
-      ? (body.approvedPoint === undefined ? parsePoint(adjustment.requestedPoint, 'requestedPoint') : parsePoint(body.approvedPoint, 'approvedPoint'))
-      : null;
-    const approvedReworkCount = hasReworkDecision
-      ? (body.approvedReworkCount === undefined ? parseReworkCount(adjustment.requestedReworkCount, 'requestedReworkCount') : parseReworkCount(body.approvedReworkCount, 'approvedReworkCount'))
-      : null;
+    const adjustment = await assertPendingPointAdjustmentDecision(actor, current);
+    const { hasPointDecision, hasReworkDecision, approvedPoint, approvedReworkCount } = resolvePointAdjustmentDecision(adjustment, body);
     const decisionNote = normalizeText(body.note, 'note') ?? '';
     const now = new Date();
     adjustment.status = 'APPROVED'; adjustment.approvedPoint = approvedPoint; adjustment.approvedReworkCount = approvedReworkCount;
@@ -997,7 +1175,7 @@ export const approveWorkDeclarationPointAdjustmentService = async (
     }
     return current;
   });
-  await markAllWorkDeclarationPointAdjustmentNotificationsRead(declarationId);
+  await afterCommit('mark-read', () => markAllWorkDeclarationPointAdjustmentNotificationsRead(declarationId));
   emitDeclarationChanged(declaration);
   return { data: await reload(declarationId) };
 };
@@ -1012,12 +1190,7 @@ export const rejectWorkDeclarationPointAdjustmentService = async (
   const note = normalizeText(body.note, 'note', true) as string;
   const declaration = await runWorkDeclarationMutation(async (session) => {
     const current = await loadCurrentForMutation(actor, declarationId, revision, session);
-    const adjustment = current.pointAdjustment;
-    if (adjustment?.status !== 'PENDING') throw conflict('Point adjustment is not pending approval.');
-    if (idOf(adjustment.currentApprover) !== actor.id
-      && !(await isElevatedOverride(actor, idOf(current.createdBy), idOf(current.organization)))) {
-      throw forbidden('You are not the current point adjustment approver.');
-    }
+    const adjustment = await assertPendingPointAdjustmentDecision(actor, current);
     const now = new Date();
     adjustment.status = 'REJECTED'; adjustment.currentApprover = actor.id;
     adjustment.decidedBy = actor.id; adjustment.decidedAt = now; adjustment.decisionNote = note;
@@ -1046,7 +1219,7 @@ export const rejectWorkDeclarationPointAdjustmentService = async (
     }
     return current;
   });
-  await markAllWorkDeclarationPointAdjustmentNotificationsRead(declarationId);
+  await afterCommit('mark-read', () => markAllWorkDeclarationPointAdjustmentNotificationsRead(declarationId));
   emitDeclarationChanged(declaration);
   return { data: await reload(declarationId) };
 };
@@ -1062,12 +1235,7 @@ export const forwardWorkDeclarationPointAdjustmentService = async (
   const note = normalizeText(body.note, 'note', true) as string;
   const declaration = await runWorkDeclarationMutation(async (session) => {
     const current = await loadCurrentForMutation(actor, declarationId, revision, session);
-    const adjustment = current.pointAdjustment;
-    if (adjustment?.status !== 'PENDING') throw conflict('Point adjustment is not pending approval.');
-    if (idOf(adjustment.currentApprover) !== actor.id
-      && !(await isElevatedOverride(actor, idOf(current.createdBy), idOf(current.organization)))) {
-      throw forbidden('You are not the current point adjustment approver.');
-    }
+    const adjustment = await assertPendingPointAdjustmentDecision(actor, current);
     await ensureForwardTarget(actor, targetId);
     const now = new Date();
     adjustment.currentApprover = targetId;
@@ -1088,7 +1256,7 @@ export const forwardWorkDeclarationPointAdjustmentService = async (
     });
     return current;
   });
-  await markWorkDeclarationPointAdjustmentNotificationsRead(actor.id, declarationId);
+  await afterCommit('mark-read', () => markWorkDeclarationPointAdjustmentNotificationsRead(actor.id, declarationId));
   emitDeclarationChanged(declaration);
   return { data: await reload(declarationId) };
 };
@@ -1120,7 +1288,7 @@ export const cancelWorkDeclarationPointAdjustmentService = async (
     }, session);
     return current;
   });
-  await markAllWorkDeclarationPointAdjustmentNotificationsRead(declarationId);
+  await afterCommit('mark-read', () => markAllWorkDeclarationPointAdjustmentNotificationsRead(declarationId));
   emitDeclarationChanged(declaration);
   return { data: await reload(declarationId) };
 };
@@ -1154,11 +1322,7 @@ export const confirmWorkDeclarationCompletionService = async (actor: AuthUser, i
   const note = normalizeText(body.note, 'note') ?? null;
   const declaration = await runWorkDeclarationMutation(async (session) => {
     const current = await loadCurrentForMutation(actor, declarationId, revision, session);
-    if (current.status !== 'PENDING_COMPLETION') throw conflict('Work result is not pending confirmation.');
-    if (idOf(current.approval?.currentApprover) !== actor.id
-      && !(await isElevatedOverride(actor, idOf(current.createdBy), idOf(current.organization)))) {
-      throw forbidden('You are not the current approver.');
-    }
+    await assertPendingCompletionDecision(actor, current);
     const now = new Date();
     current.status = 'COMPLETED';
     current.completion = { ...((current as any).completion?.toObject?.() ?? (current as any).completion), confirmedAt: now, confirmationNote: note };
@@ -1204,15 +1368,12 @@ export const confirmWorkDeclarationCompletionService = async (actor: AuthUser, i
       }
       throw error;
     }
-    await Promise.allSettled([
-      createAudit(actor, 'WORK_DECLARATION_COMPLETED', current, { revision: current.revision }, session),
-      enqueueWorkDeclarationNotification({ session, recipient: idOf(current.createdBy), actor: actor.id, type: 'WORK_DECLARATION_APPROVED', title: 'Kết quả công việc đã được xác nhận', message: current.title, entityId: declarationId, organizationId: idOf(current.organization), revision: current.revision }),
-    ]);
+    // AD-45: the audit (and the outbox notification) commit or roll back with the mutation.
+    await createAudit(actor, 'WORK_DECLARATION_COMPLETED', current, { revision: current.revision }, session);
+    await enqueueWorkDeclarationNotification({ session, recipient: idOf(current.createdBy), actor: actor.id, type: 'WORK_DECLARATION_APPROVED', title: 'Kết quả công việc đã được xác nhận', message: current.title, entityId: declarationId, organizationId: idOf(current.organization), revision: current.revision });
     return current;
   });
-  await Promise.allSettled([
-    markAllWorkDeclarationNotificationsRead(declarationId),
-  ]);
+  await afterCommit('mark-read', () => markAllWorkDeclarationNotificationsRead(declarationId));
   emitDeclarationChanged(declaration);
   return { data: await reload(declarationId) };
 };
@@ -1223,11 +1384,7 @@ export const returnWorkDeclarationCompletionService = async (actor: AuthUser, id
   const note = normalizeText(body.note, 'note', true) as string;
   const declaration = await runWorkDeclarationMutation(async (session) => {
     const current = await loadCurrentForMutation(actor, declarationId, revision, session);
-    if (current.status !== 'PENDING_COMPLETION') throw conflict('Work result is not pending confirmation.');
-    if (idOf(current.approval?.currentApprover) !== actor.id
-      && !(await isElevatedOverride(actor, idOf(current.createdBy), idOf(current.organization)))) {
-      throw forbidden('You are not the current approver.');
-    }
+    await assertPendingCompletionDecision(actor, current);
     const now = new Date();
     current.status = 'APPROVED';
     current.completion = { ...((current as any).completion?.toObject?.() ?? (current as any).completion), returnedAt: now, confirmationNote: note };
@@ -1237,7 +1394,7 @@ export const returnWorkDeclarationCompletionService = async (actor: AuthUser, id
     await enqueueWorkDeclarationNotification({ session, recipient: idOf(current.createdBy), actor: actor.id, type: 'WORK_DECLARATION_RETURNED', title: 'Kết quả công việc cần làm lại', message: current.title, entityId: declarationId, organizationId: idOf(current.organization), revision: current.revision, metadata: { note } });
     return current;
   });
-  await markAllWorkDeclarationNotificationsRead(declarationId);
+  await afterCommit('mark-read', () => markAllWorkDeclarationNotificationsRead(declarationId));
   emitDeclarationChanged(declaration);
   return { data: await reload(declarationId) };
 };
@@ -1247,18 +1404,14 @@ export const cancelWorkDeclarationService = async (actor: AuthUser, id: unknown,
   const revision = expectedRevision(body);
   const declaration = await runWorkDeclarationMutation(async (session) => {
     const current = await loadCurrentForMutation(actor, declarationId, revision, session);
-    const isCreator = idOf(current.createdBy) === actor.id;
-    const isAssignee = idOf((current as any).assignedTo) === actor.id;
-    const isAssignedBy = idOf((current as any).assignedBy) === actor.id;
-    if (!isCreator && !isAssignee && !isAssignedBy && !isAdmin(actor)) throw forbidden('Only the creator or assignee can cancel this declaration.');
-    if (!['DRAFT', 'RETURNED', 'PENDING_APPROVAL'].includes(current.status)) throw conflict('Approved declarations cannot be cancelled.');
+    assertCanCancel(actor, current);
     current.status = 'CANCELLED';
     current.approval.currentApprover = null;
     await saveRevisioned(current, session);
     await createAudit(actor, 'WORK_DECLARATION_CANCELLED', current, { revision: current.revision }, session);
     return current;
   });
-  await markAllWorkDeclarationNotificationsRead(declarationId);
+  await afterCommit('mark-read', () => markAllWorkDeclarationNotificationsRead(declarationId));
   emitDeclarationChanged(declaration);
   return { data: await reload(declarationId) };
 };

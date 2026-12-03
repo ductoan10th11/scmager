@@ -1,6 +1,6 @@
 import { userRepository } from '../repositories/user.repository';
 import { forbidden, unauthorized } from '../utils/http-error';
-import { verifyPassword } from '../utils/password';
+import { verifyPassword, verifyPasswordAsync } from '../utils/password';
 import { signJwt } from '../utils/jwt';
 import { AuthUser } from '../types/auth';
 
@@ -53,6 +53,18 @@ const toSafeUser = (user: any) => {
 };
 
 export const authService = {
+  /**
+   * Re-checks the password of an already authenticated user (no username
+   * input). Async pbkdf2; used by the OAuth consent decision (AD-58).
+   */
+  async verifyUserPassword(userId: string, password: unknown): Promise<boolean> {
+    if (typeof password !== 'string' || !password) return false;
+    const user = await userRepository.findByIdWithPassword(userId);
+    const storedHash = (user as any)?.passwordHash;
+    if (!storedHash) return false;
+    return verifyPasswordAsync(password, storedHash);
+  },
+
   async login(payload: LoginPayload) {
     const login = normalizeText(payload.login)
       || normalizeText(payload.username)

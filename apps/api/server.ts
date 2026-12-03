@@ -22,6 +22,9 @@ import { seedCommuneStats } from "./src/seed/seed-commune-stats";
 import { initializeIngestSocket } from "./src/realtime/ingest.socket";
 import { ingestCronService } from "./src/services/ingest-cron.service";
 import { assertRuntimeConfig } from "./src/configs/runtime-config";
+import { syncMcpIndexesAtStartup } from "./src/mcp/indexes";
+import { describeMcpStartup } from "./src/configs/mcp";
+import { TOOL_REGISTRY } from "./src/mcp/registry";
 
 const PORT = process.env.PORT || 8004;
 
@@ -29,7 +32,9 @@ const bootstrap = async () => {
   const config = assertRuntimeConfig();
   if (config.role !== "api")
     throw new Error("APP_ROLE must be api for the API process.");
+  console.log(describeMcpStartup(TOOL_REGISTRY));
   await connectDB();
+  await syncMcpIndexesAtStartup("api");
   await seedDefaultAdmin();
   await seedCommuneStats();
   const server = createServer(app);

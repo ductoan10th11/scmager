@@ -25,6 +25,10 @@ import { rawOfficeDocumentPoint } from "../services/office-document-completion.s
 import { officeDocumentProjection, officeDocumentScope } from "../services/office-document-projection.service";
 import { performanceDocumentOwnerId } from "../services/performance.service";
 import { assertSourceDocumentCanBeLinked } from "../services/work-declaration.service";
+import { stubOfficeDocumentMutations } from "./helpers/office-mutation-stubs";
+
+// Story 9.1: these writes now run in runMutation with an AuditLog row; no Mongo here.
+stubOfficeDocumentMutations();
 
 const organization = "64b000000000000000000001";
 const departmentA = "64b0000000000000000000a1";
@@ -485,7 +489,8 @@ const upsertSet = async (previous: any) => {
       senderUserId: "",
       senderDepartment: "",
       sender: { userId: "", fullName: "", department: "" },
-      comment: "",
+      // A real direction, so the missing-source-note rule stays out of these ownership tests.
+      comment: "Giao đ/c Hai thực hiện",
       point: null,
       reworkCount: 0,
       note: "",

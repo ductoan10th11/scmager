@@ -1,5 +1,6 @@
 import { isValidObjectId } from 'mongoose';
 import TimesheetModel from '../models/timesheet.model';
+import type { MutationSession } from '../utils/run-mutation';
 
 const POPULATE_TS = [
   { path: 'user', select: '_id username fullName email' },
@@ -21,8 +22,8 @@ export const timesheetRepository = {
     return TimesheetModel.findOne(filter).populate(POPULATE_TS);
   },
 
-  findRawOne(filter: Record<string, unknown>) {
-    return TimesheetModel.findOne(filter);
+  findRawOne(filter: Record<string, unknown>, session: MutationSession = null) {
+    return TimesheetModel.findOne(filter).session(session);
   },
 
   findById(id: string) {
@@ -30,13 +31,16 @@ export const timesheetRepository = {
     return TimesheetModel.findById(id).populate(POPULATE_TS);
   },
 
-  findRawById(id: string) {
+  /** With a session (Story 9.5), `save()` of the returned document writes in that transaction. */
+  findRawById(id: string, session: MutationSession = null) {
     if (!isValidObjectId(id)) return Promise.resolve(null);
-    return TimesheetModel.findById(id);
+    return TimesheetModel.findById(id).session(session);
   },
 
-  create(data: Record<string, unknown>) {
-    return TimesheetModel.create(data);
+  async create(data: Record<string, unknown>, session: MutationSession = null) {
+    if (!session) return TimesheetModel.create(data);
+    const [created] = await TimesheetModel.create([data], { session });
+    return created;
   },
 
   save(doc: any) {

@@ -1,4 +1,5 @@
 import { badRequest } from "../utils/http-error";
+import { assertMcpConfig } from "./mcp";
 
 export type RuntimeRole = "api" | "worker";
 
@@ -38,7 +39,12 @@ export const getRuntimeConfig = (): RuntimeConfig => {
   };
 };
 
-export const assertRuntimeConfig = (): RuntimeConfig => getRuntimeConfig();
+/** Startup check for the API and worker; MCP secrets are validated here too. */
+export const assertRuntimeConfig = (): RuntimeConfig => {
+  const config = getRuntimeConfig();
+  assertMcpConfig();
+  return config;
+};
 
 export const requireObjectId = (value: unknown, field: string): string => {
   if (typeof value !== "string" || !value.trim())

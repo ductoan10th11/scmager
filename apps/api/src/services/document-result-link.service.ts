@@ -7,7 +7,9 @@ import {
 } from "../models";
 import { userRepository } from "../repositories/user.repository";
 import type { AuthUser } from "../types/auth";
+import { canonicalHash } from "../utils/canonical-hash";
 import { badRequest, conflict, forbidden, notFound } from "../utils/http-error";
+import { runMutation, type MutationSession } from "../utils/run-mutation";
 import {
   createNotification,
   markAllDocumentResultNotificationsRead,
@@ -31,6 +33,8 @@ const isOrganizationLeader = (actor: AuthUser) =>
 const isDepartmentLeader = (actor: AuthUser) =>
   actor.role.code === "DEPARTMENT_LEADER";
 const isDuplicateKeyError = (error: any) => Number(error?.code) === 11000;
+/** Query options carrying the mutation's session (none on the web fallback or in a preview). */
+const inSession = (session: MutationSession | undefined) => (session ? { session } : {});
 
 export const DOCUMENT_RESULT_INCOMING_POPULATE_SELECT =
   "_id organizationId externalDocumentId pageType observation management statusSync observedAt";
@@ -131,11 +135,11 @@ export const canReadDocumentResultLink = (
     : canReadSource || canReadResult;
 };
 
-const loadIncomingById = async (actor: AuthUser, id: string) => {
+const loadIncomingById = async (actor: AuthUser, id: string, session?: MutationSession) => {
   const incoming: any = await OfficeDocumentContextModel.findOne({
     _id: id,
     pageType: "incoming",
-  }).lean();
+  }, null, inSession(session)).lean();
   if (!incoming || !canReadIncoming(actor, incoming)) {
     throw notFound("Nhiệm vụ liên quan không tồn tại hoặc nằm ngoài phạm vi.");
   }
@@ -147,7 +151,15 @@ const symbolOf = (context: any) =>
   ?? context.observation?.soKyHieu
   ?? "";
 
-const resolveIncomingBySymbol = async (actor: AuthUser, rawSymbol: unknown) => {
+/**
+ * `backfill: false` (previews) skips caching the normalized symbol on the
+ * matched task, so a preview writes nothing.
+ */
+const resolveIncomingBySymbol = async (
+  actor: AuthUser,
+  rawSymbol: unknown,
+  options: { session?: MutationSession; backfill?: boolean } = {},
+) => {
   const symbol = normalizeOfficeDocumentSymbol(rawSymbol);
   if (!symbol) throw badRequest("soKyHieu is required.");
   if (!actor.organization && !isAdmin(actor)) {
@@ -161,7 +173,7 @@ const resolveIncomingBySymbol = async (actor: AuthUser, rawSymbol: unknown) => {
       { normalizedSoKyHieu: "" },
       { normalizedSoKyHieu: { $exists: false } },
     ],
-  })
+  }, null, inSession(options.session))
     .select("organizationId observation statusSync management normalizedSoKyHieu")
     .limit(5_000)
     .lean();
@@ -182,20 +194,21 @@ const resolveIncomingBySymbol = async (actor: AuthUser, rawSymbol: unknown) => {
     });
   }
   const incoming = matches[0];
-  if (!incoming.normalizedSoKyHieu) {
+  if (!incoming.normalizedSoKyHieu && options.backfill !== false) {
     await OfficeDocumentContextModel.updateOne(
       { _id: incoming._id },
       { $set: { normalizedSoKyHieu: symbol } },
+      inSession(options.session),
     );
   }
   return incoming;
 };
 
-const loadOutgoing = async (actor: AuthUser, id: string) => {
+const loadOutgoing = async (actor: AuthUser, id: string, session?: MutationSession) => {
   const outgoing: any = await OfficeDocumentContextModel.findOne({
     _id: id,
     pageType: { $in: ["outgoing", "outgoing_c2"] },
-  }).lean();
+  }, null, inSession(session)).lean();
   if (!outgoing || !canUseOutgoing(actor, outgoing)) {
     throw notFound("Sản phẩm không tồn tại hoặc nằm ngoài phạm vi.");
   }
@@ -241,8 +254,8 @@ const populateLink = (query: any) => query
   .populate("approval.history.fromApprover", "_id username fullName position")
   .populate("approval.history.toApprover", "_id username fullName position");
 
-const reload = async (id: string) => {
-  const link = await populateLink(DocumentResultLinkModel.findById(id));
+const reload = async (id: string, session?: MutationSession) => {
+  const link = await populateLink(DocumentResultLinkModel.findById(id, null, inSession(session)));
   if (!link) throw notFound("Document result link was not found.");
   return link;
 };
@@ -307,20 +320,63 @@ const canDecide = async (actor: AuthUser, link: any) =>
   idOf(link.approval?.currentApprover) === actor.id
   || canApproveOpen(actor, link);
 
-const createAudit = (
+export const DOCUMENT_RESULT_LINK_AUDIT_ACTIONS = {
+  submitted: "DOCUMENT_RESULT_LINK_SUBMITTED",
+  approved: "DOCUMENT_RESULT_LINK_APPROVED",
+  returned: "DOCUMENT_RESULT_LINK_RETURNED",
+  forwarded: "DOCUMENT_RESULT_LINK_FORWARDED",
+} as const;
+
+/** One AuditLog row of a result link, in the mutation's session (Story 9.4, AD-45). */
+const createAudit = async (
   actor: AuthUser,
   action: string,
   link: any,
-  metadata: Record<string, unknown> = {},
-) => AuditLogModel.create({
-  actor: actor.id,
-  action,
-  entityModel: "DocumentResultLink",
-  entityId: link._id,
-  organization: link.organization,
-  department: actor.department,
-  metadata,
-});
+  metadata: Record<string, unknown>,
+  session: MutationSession,
+) => {
+  const entry = {
+    actor: actor.id,
+    action,
+    entityModel: "DocumentResultLink",
+    entityId: link._id,
+    organization: link.organization,
+    department: actor.department,
+    metadata,
+  };
+  if (session) {
+    const [created] = await AuditLogModel.create([entry], { session });
+    return created;
+  }
+  return AuditLogModel.create(entry);
+};
+
+/**
+ * A step after the commit (notifications, marking read): the write already
+ * happened, so a failure is logged and never thrown (as before, when these
+ * steps ran in `Promise.allSettled`; an MCP call would end UNKNOWN_OUTCOME).
+ */
+const afterCommit = async (step: string, work: () => Promise<unknown>) => {
+  try {
+    await work();
+  } catch (error) {
+    console.error("Document result link post-commit step failed:", { step, message: (error as Error)?.message });
+  }
+};
+
+/** Same message as an approval losing the race: the source task is already completed by other evidence. */
+const SOURCE_COMPLETED_ELSEWHERE = "Nhiệm vụ nguồn đã được hoàn thành bằng một kết quả khác.";
+
+/**
+ * Read-only twin of the filter of `applyOfficeDocumentBusinessCompletion`:
+ * whether approving `linkId` would find the source task completed by other
+ * evidence (previews only; the write learns it from the conditional update).
+ */
+const sourceCompletedElsewhere = (incoming: any, linkId: string) => {
+  const business = incoming?.management?.businessCompletion ?? {};
+  if (business.completed !== true || business.evidenceType === "MANUAL") return false;
+  return !(business.evidenceType === "DOCUMENT_RESULT" && idOf(business.evidenceId) === linkId);
+};
 
 const notify = (
   recipient: string,
@@ -350,6 +406,7 @@ const applyLinkCompletion = async (
   outgoing: any,
   approvedBy: string,
   approvedAt: Date,
+  session: MutationSession,
 ) => {
   if (!incoming) return { standalone: true };
   const values = documentResultCompletionValues(
@@ -367,7 +424,7 @@ const applyLinkCompletion = async (
   approvedAt,
   point: values.point,
   reworkCount: values.reworkCount,
-});
+}, session);
 };
 
 export const documentResultCompletionValues = (
@@ -463,6 +520,7 @@ const finalizeLinkApproval = async ({
   outgoing,
   now,
   note,
+  session,
 }: {
   actor: AuthUser;
   link: any;
@@ -470,6 +528,7 @@ const finalizeLinkApproval = async ({
   outgoing: any;
   now: Date;
   note: string | null;
+  session: MutationSession;
 }) => {
   const linkId = idOf(link);
   const organizationId = idOf(link.organization);
@@ -480,11 +539,10 @@ const finalizeLinkApproval = async ({
     outgoing,
     actor.id,
     now,
+    session,
   );
   if (!source) {
-    throw conflict(
-      "Nhiệm vụ nguồn đã được hoàn thành bằng một kết quả khác.",
-    );
+    throw conflict(SOURCE_COMPLETED_ELSEWHERE);
   }
 
   const updated: any = await DocumentResultLinkModel.findOneAndUpdate(
@@ -513,7 +571,7 @@ const finalizeLinkApproval = async ({
         },
       },
     },
-    { new: true, runValidators: true },
+    { new: true, runValidators: true, ...inSession(session) },
   );
   if (updated) {
     await OfficeDocumentContextModel.updateOne(
@@ -527,18 +585,19 @@ const finalizeLinkApproval = async ({
           "management.product.lastError": "",
         },
       },
+      inSession(session),
     );
     return updated;
   }
 
-  const latest: any = await DocumentResultLinkModel.findById(linkId).lean();
+  const latest: any = await DocumentResultLinkModel.findById(linkId, null, inSession(session)).lean();
   if (incoming && latest?.status !== "APPROVED") {
     await clearOfficeDocumentBusinessCompletion({
       incomingDocumentId,
       organizationId,
       evidenceType: "DOCUMENT_RESULT",
       evidenceId: linkId,
-    });
+    }, session);
   }
   throw conflict("Sản phẩm đã được người khác xử lý. Hãy tải lại.");
 };
@@ -546,8 +605,10 @@ const finalizeLinkApproval = async ({
 export const resolveDocumentResultLinkService = async (
   actor: AuthUser,
   query: Record<string, unknown>,
+  // Review L2 (Epic 9): a caller inside a transaction passes its session; a preview passes `backfill: false`.
+  options: { session?: MutationSession; backfill?: boolean } = {},
 ) => {
-  const incoming = await resolveIncomingBySymbol(actor, query.soKyHieu);
+  const incoming = await resolveIncomingBySymbol(actor, query.soKyHieu, options);
   return {
     data: {
       id: idOf(incoming),
@@ -663,12 +724,20 @@ export const listDocumentResultLinksService = async (
   };
 };
 
-export const createDocumentResultLinkService = async (
+/**
+ * Every check of `POST /document-result-links`, in the web's order, with
+ * reads in the mutation's session (Story 9.4). Shared by the write and its
+ * preview so both refuse the same way. Writes nothing but, on the write path,
+ * the normalized-symbol cache of a task matched by `soKyHieu`.
+ */
+const planDocumentResultLinkCreate = async (
   actor: AuthUser,
   body: Record<string, unknown>,
+  session: MutationSession,
+  options: { backfill: boolean },
 ) => {
   const outgoingId = assertObjectId(body.outgoingDocumentId, "outgoingDocumentId");
-  const outgoing = await loadOutgoing(actor, outgoingId);
+  const outgoing = await loadOutgoing(actor, outgoingId, session);
   const hasIncomingReference = Boolean(
     body.incomingDocumentId
     || String(body.soKyHieu ?? "").trim(),
@@ -682,8 +751,9 @@ export const createDocumentResultLinkService = async (
     ? await loadIncomingById(
       actor,
       assertObjectId(body.incomingDocumentId, "incomingDocumentId"),
+      session,
     )
-    : await resolveIncomingBySymbol(actor, body.soKyHieu);
+    : await resolveIncomingBySymbol(actor, body.soKyHieu, { session, backfill: options.backfill });
   if (
     incoming
     && idOf(incoming.organizationId) !== idOf(outgoing.organizationId)
@@ -697,7 +767,7 @@ export const createDocumentResultLinkService = async (
   const existingForOutgoing: any = await DocumentResultLinkModel.findOne({
     organization: outgoing.organizationId,
     outgoingDocument: outgoing._id,
-  });
+  }, null, inSession(session));
   if (
     existingForOutgoing
     && idOf(existingForOutgoing.incomingDocument) !== idOf(incoming)
@@ -734,42 +804,87 @@ export const createDocumentResultLinkService = async (
     outgoing,
     incoming,
   );
-  let link: any;
-  const resubmitted = Boolean(existing);
-  if (existing) {
-    const updated = await DocumentResultLinkModel.findOneAndUpdate(
-      { _id: existing._id, status: "RETURNED", revision: existing.revision },
-      {
-        $set: {
-          status: "PENDING_APPROVAL",
-          submittedAt,
-          approvedAt: null,
-          performedBy,
-          "approval.currentApprover": approver.currentApprover,
-          "approval.openToHigher": !approver.selfApproved && !approver.currentApprover,
-          "approval.submittedAt": now,
-          "approval.approvedAt": null,
-          "approval.returnedAt": null,
-        },
-        $inc: { revision: 1 },
-        $push: {
-          "approval.history": {
-            action: "SUBMITTED",
-            actor: actor.id,
-            fromApprover: null,
-            toApprover: approver.currentApprover,
-            note,
-            actedAt: now,
+  return { outgoing, incoming, existing, now, submittedAt, approver, note, performedBy };
+};
+
+/**
+ * Preview of `createDocumentResultLinkService` (Story 9.4): the same checks,
+ * nothing written. `data`: the product, the task and the returned link being
+ * resubmitted (if any); `change`: the link as it would be written.
+ * `fingerprint`: the resubmitted link's `revision`, or a hash of the pair when
+ * the link is new (the unique index guards a concurrent first creation).
+ */
+export const previewDocumentResultLinkCreateService = async (
+  actor: AuthUser,
+  body: Record<string, unknown>,
+) => {
+  const plan = await planDocumentResultLinkCreate(actor, body, null, { backfill: false });
+  const { outgoing, incoming, existing, approver, performedBy } = plan;
+  // A self-approved link is finalized at once: refuse now what the approval would refuse.
+  if (approver.selfApproved && incoming && sourceCompletedElsewhere(incoming, existing ? idOf(existing) : "")) {
+    throw conflict(SOURCE_COMPLETED_ELSEWHERE);
+  }
+  return {
+    data: { outgoing, incoming, existing: existing ?? null },
+    change: {
+      resubmitted: Boolean(existing),
+      status: approver.selfApproved ? "APPROVED" : "PENDING_APPROVAL",
+      selfApproved: approver.selfApproved,
+      currentApprover: approver.currentApprover,
+      openToHigher: !approver.selfApproved && !approver.currentApprover,
+      performedBy,
+      submittedBy: existing ? idOf(existing.submittedBy) : actor.id,
+      note: plan.note,
+    },
+    fingerprint: existing
+      ? String(Number(existing.revision))
+      : canonicalHash({ outgoingDocumentId: idOf(outgoing), incomingDocumentId: idOf(incoming), existing: null }),
+  };
+};
+
+export const createDocumentResultLinkService = async (
+  actor: AuthUser,
+  body: Record<string, unknown>,
+) => {
+  // Link, product classification, the approval of a self-approved link and the audit commit together (AD-45).
+  const written = await runMutation(async (session) => {
+    const plan = await planDocumentResultLinkCreate(actor, body, session, { backfill: true });
+    const { outgoing, incoming, existing, now, submittedAt, approver, note, performedBy } = plan;
+    let link: any;
+    const resubmitted = Boolean(existing);
+    if (existing) {
+      const updated = await DocumentResultLinkModel.findOneAndUpdate(
+        { _id: existing._id, status: "RETURNED", revision: existing.revision },
+        {
+          $set: {
+            status: "PENDING_APPROVAL",
+            submittedAt,
+            approvedAt: null,
+            performedBy,
+            "approval.currentApprover": approver.currentApprover,
+            "approval.openToHigher": !approver.selfApproved && !approver.currentApprover,
+            "approval.submittedAt": now,
+            "approval.approvedAt": null,
+            "approval.returnedAt": null,
+          },
+          $inc: { revision: 1 },
+          $push: {
+            "approval.history": {
+              action: "SUBMITTED",
+              actor: actor.id,
+              fromApprover: null,
+              toApprover: approver.currentApprover,
+              note,
+              actedAt: now,
+            },
           },
         },
-      },
-      { new: true, runValidators: true },
-    );
-    if (!updated) throw conflict("Liên kết đã thay đổi. Hãy tải lại.");
-    link = updated;
-  } else {
-    try {
-      link = await DocumentResultLinkModel.create({
+        { new: true, runValidators: true, ...inSession(session) },
+      );
+      if (!updated) throw conflict("Liên kết đã thay đổi. Hãy tải lại.");
+      link = updated;
+    } else {
+      const doc = {
         organization: outgoing.organizationId,
         incomingDocument: incoming?._id ?? null,
         outgoingDocument: outgoing._id,
@@ -793,89 +908,196 @@ export const createDocumentResultLinkService = async (
             actedAt: now,
           }],
         },
-      });
-    } catch (error) {
-      if (isDuplicateKeyError(error)) {
-        throw conflict("Sản phẩm đã được liên kết với một nhiệm vụ khác.");
+      };
+      try {
+        link = session
+          ? (await DocumentResultLinkModel.create([doc], { session }))[0]
+          : await DocumentResultLinkModel.create(doc);
+      } catch (error) {
+        if (isDuplicateKeyError(error)) {
+          throw conflict("Sản phẩm đã được liên kết với một nhiệm vụ khác.");
+        }
+        throw error;
       }
-      throw error;
     }
-  }
 
-  await OfficeDocumentContextModel.updateOne(
-    { _id: outgoing._id, organizationId: outgoing.organizationId },
-    {
-      $set: {
-        "management.product.classification": "PENDING_RELATION",
-        "management.product.lastReconciledAt": now,
-        "management.product.lastError": "",
+    await OfficeDocumentContextModel.updateOne(
+      { _id: outgoing._id, organizationId: outgoing.organizationId },
+      {
+        $set: {
+          "management.product.classification": "PENDING_RELATION",
+          "management.product.lastReconciledAt": now,
+          "management.product.lastError": "",
+        },
       },
-    },
-  );
+      inSession(session),
+    );
 
-  if (approver.selfApproved) {
-    try {
-      link = await finalizeLinkApproval({
-        actor,
-        link,
-        incoming,
-        outgoing,
-        now,
-        note,
-      });
-    } catch (error) {
-      if (resubmitted) {
-        await DocumentResultLinkModel.updateOne(
-          {
-            _id: link._id,
-            status: "PENDING_APPROVAL",
-            revision: link.revision,
-          },
-          {
-            $set: {
-              status: "RETURNED",
-              approvedAt: null,
-              "approval.currentApprover": null,
-              "approval.openToHigher": false,
-              "approval.approvedAt": null,
-              "approval.returnedAt": now,
-            },
-            $inc: { revision: 1 },
-          },
-        );
-      } else {
-        await DocumentResultLinkModel.deleteOne({
-          _id: link._id,
-          status: "PENDING_APPROVAL",
+    if (approver.selfApproved) {
+      try {
+        link = await finalizeLinkApproval({
+          actor,
+          link,
+          incoming,
+          outgoing,
+          now,
+          note,
+          session,
         });
+      } catch (error) {
+        // In a transaction the abort undoes everything; the compensation is
+        // for the standalone fallback (no transaction) only.
+        if (!session) {
+          if (resubmitted) {
+            await DocumentResultLinkModel.updateOne(
+              {
+                _id: link._id,
+                status: "PENDING_APPROVAL",
+                revision: link.revision,
+              },
+              {
+                $set: {
+                  status: "RETURNED",
+                  approvedAt: null,
+                  "approval.currentApprover": null,
+                  "approval.openToHigher": false,
+                  "approval.approvedAt": null,
+                  "approval.returnedAt": now,
+                },
+                $inc: { revision: 1 },
+              },
+            );
+          } else {
+            await DocumentResultLinkModel.deleteOne({
+              _id: link._id,
+              status: "PENDING_APPROVAL",
+            });
+          }
+        }
+        throw error;
       }
-      throw error;
     }
-  } else {
-    const recipients = approver.currentApprover
-      ? [{ _id: approver.currentApprover }]
-      : await eligibleApproversFor(actor, idOf(outgoing.organizationId));
-    await Promise.allSettled(recipients.map((recipient: any) => notify(
-      idOf(recipient),
-      actor,
-      "DOCUMENT_RESULT_SUBMITTED",
-      "Có sản phẩm chờ duyệt",
-      link,
-      Number(link.revision),
-      outgoing.observation?.subject ?? "",
-    )));
-  }
-  await Promise.allSettled([
-    createAudit(actor, approver.selfApproved
-      ? "DOCUMENT_RESULT_LINK_APPROVED"
-      : "DOCUMENT_RESULT_LINK_SUBMITTED", link, {
+    await createAudit(actor, approver.selfApproved
+      ? DOCUMENT_RESULT_LINK_AUDIT_ACTIONS.approved
+      : DOCUMENT_RESULT_LINK_AUDIT_ACTIONS.submitted, link, {
       incomingDocumentId: idOf(incoming),
       outgoingDocumentId: idOf(outgoing),
       revision: link.revision,
-    }),
-  ]);
+    }, session);
+    return { link, approver, outgoing };
+  });
+
+  const { link, approver, outgoing } = written;
+  if (!approver.selfApproved) {
+    await afterCommit("notify approvers", async () => {
+      const recipients = approver.currentApprover
+        ? [{ _id: approver.currentApprover }]
+        : await eligibleApproversFor(actor, idOf(outgoing.organizationId));
+      await Promise.allSettled(recipients.map((recipient: any) => notify(
+        idOf(recipient),
+        actor,
+        "DOCUMENT_RESULT_SUBMITTED",
+        "Có sản phẩm chờ duyệt",
+        link,
+        Number(link.revision),
+        outgoing.observation?.subject ?? "",
+      )));
+    });
+  }
   return { data: await reload(idOf(link)) };
 };
+
+// ---------------------------------------------------------------------------
+// Decisions: approve, return, forward (Story 9.4)
+// ---------------------------------------------------------------------------
+
+export type DocumentResultLinkDecision = "approve" | "return" | "forward";
+
+const DECISION_FORBIDDEN: Record<DocumentResultLinkDecision, string> = {
+  approve: "Bạn không có quyền duyệt sản phẩm này.",
+  return: "Bạn không có quyền trả lại sản phẩm này.",
+  forward: "Bạn không có quyền chuyển duyệt sản phẩm này.",
+};
+
+/**
+ * Every check of `/:id/{approve,return,forward}`, in the web's order: body
+ * fields the route reads first, then the link (read in the mutation's
+ * session), organization, state, deciding right and the forward target.
+ * `requireRevision: false` in a preview (the confirm step carries it).
+ */
+const checkDocumentResultLinkDecision = async (
+  actor: AuthUser,
+  action: DocumentResultLinkDecision,
+  linkId: string,
+  body: Record<string, unknown>,
+  session: MutationSession,
+  requireRevision: boolean,
+) => {
+  const revision = requireRevision ? expectedRevision(body.revision) : null;
+  let note: string | null = null;
+  let targetId: string | null = null;
+  if (action === "forward") targetId = assertObjectId(body.approverId, "approverId");
+  if (action !== "approve") note = normalizedNote(body.note, true);
+  const current: any = await reload(linkId, session);
+  ensureOrganization(actor, current.organization);
+  if (current.status !== "PENDING_APPROVAL") {
+    throw conflict("Sản phẩm không còn ở trạng thái chờ duyệt.");
+  }
+  if (!(await canDecide(actor, current))) throw forbidden(DECISION_FORBIDDEN[action]);
+  let target: any = null;
+  if (action === "approve") note = normalizedNote(body.note);
+  if (action === "forward") {
+    target = await userRepository.findPublicById(targetId!);
+    if (!target || idOf(target.organization) !== idOf(current.organization) || target.status !== "ACTIVE") {
+      throw badRequest("Người duyệt mới không hợp lệ.");
+    }
+    const validTarget = isDepartmentLeader(actor)
+      ? ["OFFICE_CHIEF", "COMMUNE_LEADER"].includes(target.role?.code)
+      : actor.role.code === "OFFICE_CHIEF"
+        ? target.role?.code === "COMMUNE_LEADER"
+        : false;
+    if (!validTarget || targetId === actor.id) {
+      throw forbidden("Chỉ được chuyển lên người duyệt cấp cao hơn.");
+    }
+  }
+  return { current, revision, note, targetId, target };
+};
+
+/**
+ * Preview of approve/return/forward (Story 9.4): the write's checks, nothing
+ * written. `data`: the link now (populated as the web returns it); `change`:
+ * its state after the decision; `target`: the forward approver (public
+ * profile); `fingerprint`: the link's `revision` (AD-53).
+ */
+export const previewDocumentResultLinkDecisionService = async (
+  actor: AuthUser,
+  id: unknown,
+  action: DocumentResultLinkDecision,
+  body: Record<string, unknown> = {},
+) => {
+  const linkId = assertObjectId(id, "id");
+  const checked = await checkDocumentResultLinkDecision(actor, action, linkId, body, null, false);
+  const { current, note, targetId, target } = checked;
+  if (action === "approve" && current.incomingDocument && sourceCompletedElsewhere(current.incomingDocument, linkId)) {
+    throw conflict(SOURCE_COMPLETED_ELSEWHERE);
+  }
+  const change = action === "approve"
+    ? { status: "APPROVED", currentApprover: actor.id, openToHigher: false, sourceCompleted: Boolean(current.incomingDocument) }
+    : action === "return"
+      ? { status: "RETURNED", currentApprover: null, openToHigher: false, sourceCompleted: false }
+      : { status: "PENDING_APPROVAL", currentApprover: targetId, openToHigher: false, sourceCompleted: false };
+  return {
+    data: current,
+    change: { ...change, action, note },
+    target,
+    fingerprint: String(Number(current.revision)),
+  };
+};
+
+const linkRecipients = (link: any) => [...new Set([
+  idOf(link.submittedBy),
+  idOf(link.performedBy ?? link.submittedBy),
+].filter(Boolean))];
 
 export const approveDocumentResultLinkService = async (
   actor: AuthUser,
@@ -883,37 +1105,28 @@ export const approveDocumentResultLinkService = async (
   body: Record<string, unknown>,
 ) => {
   const linkId = assertObjectId(id, "id");
-  const revision = expectedRevision(body.revision);
-  const current: any = await reload(linkId);
-  ensureOrganization(actor, current.organization);
-  if (current.status !== "PENDING_APPROVAL") {
-    throw conflict("Sản phẩm không còn ở trạng thái chờ duyệt.");
-  }
-  if (!(await canDecide(actor, current))) throw forbidden("Bạn không có quyền duyệt sản phẩm này.");
-  const now = new Date();
-  const note = normalizedNote(body.note);
-  if (Number(current.revision) !== revision) {
-    throw conflict("Sản phẩm đã thay đổi. Hãy tải lại.");
-  }
-  const outgoing: any = current.outgoingDocument;
-  const updated = await finalizeLinkApproval({
-    actor,
-    link: current,
-    incoming: current.incomingDocument ?? null,
-    outgoing,
-    now,
-    note,
+  const updated: any = await runMutation(async (session) => {
+    const { current, revision, note } = await checkDocumentResultLinkDecision(actor, "approve", linkId, body, session, true);
+    if (Number(current.revision) !== revision) {
+      throw conflict("Sản phẩm đã thay đổi. Hãy tải lại.");
+    }
+    const approved = await finalizeLinkApproval({
+      actor,
+      link: current,
+      incoming: current.incomingDocument ?? null,
+      outgoing: current.outgoingDocument,
+      now: new Date(),
+      note,
+      session,
+    });
+    await createAudit(actor, DOCUMENT_RESULT_LINK_AUDIT_ACTIONS.approved, approved, {
+      revision: approved.revision,
+    }, session);
+    return approved;
   });
-  const recipients = [...new Set([
-    idOf(updated.submittedBy),
-    idOf(updated.performedBy ?? updated.submittedBy),
-  ].filter(Boolean))];
-  await Promise.allSettled([
+  await afterCommit("approve notifications", () => Promise.allSettled([
     markAllDocumentResultNotificationsRead(linkId),
-    createAudit(actor, "DOCUMENT_RESULT_LINK_APPROVED", updated, {
-      revision: updated.revision,
-    }),
-    ...recipients.map((recipient) => notify(
+    ...linkRecipients(updated).map((recipient) => notify(
       recipient,
       actor,
       "DOCUMENT_RESULT_APPROVED",
@@ -921,7 +1134,7 @@ export const approveDocumentResultLinkService = async (
       updated,
       Number(updated.revision),
     )),
-  ]);
+  ]));
   return { data: await reload(linkId) };
 };
 
@@ -931,50 +1144,43 @@ export const returnDocumentResultLinkService = async (
   body: Record<string, unknown>,
 ) => {
   const linkId = assertObjectId(id, "id");
-  const revision = expectedRevision(body.revision);
-  const note = normalizedNote(body.note, true);
-  const current: any = await reload(linkId);
-  ensureOrganization(actor, current.organization);
-  if (current.status !== "PENDING_APPROVAL") {
-    throw conflict("Sản phẩm không còn ở trạng thái chờ duyệt.");
-  }
-  if (!(await canDecide(actor, current))) throw forbidden("Bạn không có quyền trả lại sản phẩm này.");
-  const now = new Date();
-  const updated: any = await DocumentResultLinkModel.findOneAndUpdate(
-    { _id: linkId, status: "PENDING_APPROVAL", revision },
-    {
-      $set: {
-        status: "RETURNED",
-        "approval.currentApprover": null,
-        "approval.openToHigher": false,
-        "approval.returnedAt": now,
-      },
-      $inc: { revision: 1 },
-      $push: {
-        "approval.history": {
-          action: "RETURNED",
-          actor: actor.id,
-          fromApprover: actor.id,
-          toApprover: current.submittedBy?._id ?? current.submittedBy,
-          note,
-          actedAt: now,
+  const { updated, note } = await runMutation(async (session) => {
+    const checked = await checkDocumentResultLinkDecision(actor, "return", linkId, body, session, true);
+    const { current, revision } = checked;
+    const now = new Date();
+    const returned: any = await DocumentResultLinkModel.findOneAndUpdate(
+      { _id: linkId, status: "PENDING_APPROVAL", revision },
+      {
+        $set: {
+          status: "RETURNED",
+          "approval.currentApprover": null,
+          "approval.openToHigher": false,
+          "approval.returnedAt": now,
+        },
+        $inc: { revision: 1 },
+        $push: {
+          "approval.history": {
+            action: "RETURNED",
+            actor: actor.id,
+            fromApprover: actor.id,
+            toApprover: current.submittedBy?._id ?? current.submittedBy,
+            note: checked.note,
+            actedAt: now,
+          },
         },
       },
-    },
-    { new: true, runValidators: true },
-  );
-  if (!updated) throw conflict("Sản phẩm đã được người khác xử lý. Hãy tải lại.");
-  const recipients = [...new Set([
-    idOf(updated.submittedBy),
-    idOf(updated.performedBy ?? updated.submittedBy),
-  ].filter(Boolean))];
-  await Promise.allSettled([
+      { new: true, runValidators: true, ...inSession(session) },
+    );
+    if (!returned) throw conflict("Sản phẩm đã được người khác xử lý. Hãy tải lại.");
+    await createAudit(actor, DOCUMENT_RESULT_LINK_AUDIT_ACTIONS.returned, returned, {
+      note: checked.note,
+      revision: returned.revision,
+    }, session);
+    return { updated: returned, note: checked.note };
+  });
+  await afterCommit("return notifications", () => Promise.allSettled([
     markAllDocumentResultNotificationsRead(linkId),
-    createAudit(actor, "DOCUMENT_RESULT_LINK_RETURNED", updated, {
-      note,
-      revision: updated.revision,
-    }),
-    ...recipients.map((recipient) => notify(
+    ...linkRecipients(updated).map((recipient) => notify(
       recipient,
       actor,
       "DOCUMENT_RESULT_RETURNED",
@@ -983,7 +1189,7 @@ export const returnDocumentResultLinkService = async (
       Number(updated.revision),
       note ?? undefined,
     )),
-  ]);
+  ]));
   return { data: await reload(linkId) };
 };
 
@@ -993,57 +1199,40 @@ export const forwardDocumentResultLinkService = async (
   body: Record<string, unknown>,
 ) => {
   const linkId = assertObjectId(id, "id");
-  const revision = expectedRevision(body.revision);
-  const targetId = assertObjectId(body.approverId, "approverId");
-  const note = normalizedNote(body.note, true);
-  const current: any = await reload(linkId);
-  ensureOrganization(actor, current.organization);
-  if (current.status !== "PENDING_APPROVAL") {
-    throw conflict("Sản phẩm không còn ở trạng thái chờ duyệt.");
-  }
-  if (!(await canDecide(actor, current))) throw forbidden("Bạn không có quyền chuyển duyệt sản phẩm này.");
-  const target: any = await userRepository.findPublicById(targetId);
-  if (!target || idOf(target.organization) !== idOf(current.organization) || target.status !== "ACTIVE") {
-    throw badRequest("Người duyệt mới không hợp lệ.");
-  }
-  const validTarget = isDepartmentLeader(actor)
-    ? ["OFFICE_CHIEF", "COMMUNE_LEADER"].includes(target.role?.code)
-    : actor.role.code === "OFFICE_CHIEF"
-      ? target.role?.code === "COMMUNE_LEADER"
-      : false;
-  if (!validTarget || targetId === actor.id) {
-    throw forbidden("Chỉ được chuyển lên người duyệt cấp cao hơn.");
-  }
-  const now = new Date();
-  const updated: any = await DocumentResultLinkModel.findOneAndUpdate(
-    { _id: linkId, status: "PENDING_APPROVAL", revision },
-    {
-      $set: {
-        "approval.currentApprover": targetId,
-        "approval.openToHigher": false,
-      },
-      $inc: { revision: 1 },
-      $push: {
-        "approval.history": {
-          action: "FORWARDED",
-          actor: actor.id,
-          fromApprover: actor.id,
-          toApprover: targetId,
-          note,
-          actedAt: now,
+  const { updated, note, targetId } = await runMutation(async (session) => {
+    const checked = await checkDocumentResultLinkDecision(actor, "forward", linkId, body, session, true);
+    const now = new Date();
+    const forwarded: any = await DocumentResultLinkModel.findOneAndUpdate(
+      { _id: linkId, status: "PENDING_APPROVAL", revision: checked.revision },
+      {
+        $set: {
+          "approval.currentApprover": checked.targetId,
+          "approval.openToHigher": false,
+        },
+        $inc: { revision: 1 },
+        $push: {
+          "approval.history": {
+            action: "FORWARDED",
+            actor: actor.id,
+            fromApprover: actor.id,
+            toApprover: checked.targetId,
+            note: checked.note,
+            actedAt: now,
+          },
         },
       },
-    },
-    { new: true, runValidators: true },
-  );
-  if (!updated) throw conflict("Sản phẩm đã được người khác xử lý. Hãy tải lại.");
-  await Promise.allSettled([
+      { new: true, runValidators: true, ...inSession(session) },
+    );
+    if (!forwarded) throw conflict("Sản phẩm đã được người khác xử lý. Hãy tải lại.");
+    await createAudit(actor, DOCUMENT_RESULT_LINK_AUDIT_ACTIONS.forwarded, forwarded, {
+      targetId: checked.targetId,
+      note: checked.note,
+      revision: forwarded.revision,
+    }, session);
+    return { updated: forwarded, note: checked.note, targetId: checked.targetId! };
+  });
+  await afterCommit("forward notifications", () => Promise.allSettled([
     markAllDocumentResultNotificationsRead(linkId),
-    createAudit(actor, "DOCUMENT_RESULT_LINK_FORWARDED", updated, {
-      targetId,
-      note,
-      revision: updated.revision,
-    }),
     notify(
       targetId,
       actor,
@@ -1053,6 +1242,6 @@ export const forwardDocumentResultLinkService = async (
       Number(updated.revision),
       note ?? undefined,
     ),
-  ]);
+  ]));
   return { data: await reload(linkId) };
 };

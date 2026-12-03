@@ -48,6 +48,7 @@ import {
   type OfficeDocumentOwnerDirectory,
 } from "./office-document-owner.service";
 import { closeNotRequiredAfterReassignment } from "./office-document-not-required.service";
+import { applySourceNoteRule } from "./office-document-source-note-rule.service";
 import {
   loadOfficeDocumentOwnerDirectory,
   officeDocumentOwnerDirectoryFor,
@@ -56,6 +57,17 @@ import {
   isOfficeDocumentNotRequired,
   officeDocumentNotRequiredStatus,
 } from "./office-document-not-required-state.service";
+import {
+  OFFICE_DOCUMENT_AUDIT_ACTIONS,
+  assertOfficeDocumentFingerprint,
+  officeDocumentFingerprint,
+  officeDocumentScopeState,
+  officeDocumentScoreState,
+  officeDocumentValueAt,
+  writeOfficeDocumentAudit,
+  type OfficeDocumentMutationOptions,
+} from "./office-document-mutation.service";
+import { runMutation, type MutationSession } from "../utils/run-mutation";
 
 const PAGE_TYPES = ["incoming", "outgoing", "outgoing_c2"] as const;
 const RECIPIENT_ROLES = [
@@ -804,7 +816,7 @@ export const upsertOfficeDocumentContext = async (
     externalDocumentId: normalized.externalDocumentId,
   };
   const previous = await OfficeDocumentContextModel.findOne(filter)
-    .select("management.assignment management.assignmentMode management.product management.manualScore management.overrides management.updatedBy observation.point observation.reworkCount observation.relatedIncomingSoKyHieu")
+    .select("management.assignment management.assignmentMode management.product management.manualScore management.overrides management.updatedBy management.notRequired.status management.notRequired.history management.businessCompletion.completed management.scoreComplaint.status observation.point observation.reworkCount observation.relatedIncomingSoKyHieu")
     .lean();
   // A body only carries what this round declares: a rework-only round sends
   // point null, a score-only round sends rework 0. Neither means the omitted
@@ -812,38 +824,9 @@ export const upsertOfficeDocumentContext = async (
   normalized.observation.point ??= previous?.observation?.point ?? null;
   normalized.observation.reworkCount ||= previous?.observation?.reworkCount ?? 0;
 
-  // ponytail: standalone products without score or rework count are dropped
-  // because they carry no evaluation and answer no task.
-  if (normalized.pageType !== "incoming") {
-    const hasRelatedIncoming = Boolean(
-      normalized.observation.relatedIncomingSoKyHieu?.trim()
-      || previous?.management?.overrides?.relatedIncomingSoKyHieu?.trim()
-      || previous?.observation?.relatedIncomingSoKyHieu?.trim(),
-    );
-    const isLinkedResult = previous?.management?.product?.classification === "LINKED_RESULT";
-    const isStandalone = !hasRelatedIncoming && !isLinkedResult;
-
-    if (isStandalone) {
-      const hasObservedPoint = normalized.observation.point !== null;
-      const hasObservedRework = (normalized.observation.reworkCount ?? 0) > 0;
-      const hasPreviousPoint = previous ? rawOfficeDocumentPoint(previous) !== null : false;
-      const hasPreviousRework = previous ? effectiveOfficeDocumentReworkCount(previous) > 0 : false;
-      const hasScoreSignal = hasObservedPoint || hasPreviousPoint;
-      const hasReworkSignal = hasObservedRework || hasPreviousRework;
-
-      if (!hasScoreSignal && !hasReworkSignal) {
-        return {
-          data: null,
-          created: false,
-          skipped: true,
-          reason: "STANDALONE_WITHOUT_SCORE_OR_REWORK",
-          sourceHost: normalized.sourceHost,
-          pageType: normalized.pageType,
-          externalDocumentId: normalized.externalDocumentId,
-        };
-      }
-    }
-  }
+  // Every outgoing product is recorded, including a standalone one with neither
+  // a score nor a rework count. The earlier STANDALONE_WITHOUT_SCORE_OR_REWORK
+  // skip was removed so the Sản phẩm page lists the whole set from eOffice.
 
   if (!previous && options.createIfMissing === false) {
     return {
@@ -926,8 +909,22 @@ export const upsertOfficeDocumentContext = async (
       },
       { new: true, runValidators: true },
     );
+  // Only the extension's own observation is judged: it is the one that reads the source note.
+  const sourceNoteRule = (id: unknown, organizationId: unknown, stored: any) =>
+    normalized.pageType === "incoming"
+      ? applySourceNoteRule(
+          { id: String(id), organizationId },
+          {
+            comment: stored?.management?.overrides?.comment ?? normalized.observation.comment,
+            notRequired: stored?.management?.notRequired,
+            businessCompleted: stored?.management?.businessCompletion?.completed,
+            complaintStatus: stored?.management?.scoreComplaint?.status,
+          },
+        )
+      : null;
   const existing = await update();
   if (existing) {
+    await sourceNoteRule(existing._id, (existing as any).organizationId ?? tenant.organizationId, previous);
     return {
       data: {
         id: String(existing._id),
@@ -993,6 +990,7 @@ export const upsertOfficeDocumentContext = async (
           : {}),
       observedAt,
     });
+    await sourceNoteRule(created._id, tenant.organizationId, null);
     return {
       data: {
         id: String(created._id),
@@ -1006,6 +1004,7 @@ export const upsertOfficeDocumentContext = async (
     if (error?.code !== 11000) throw error;
     const recovered = await update();
     if (!recovered) throw error;
+    await sourceNoteRule(recovered._id, (recovered as any).organizationId ?? tenant.organizationId, recovered.toObject?.() ?? recovered);
     return {
       data: {
         id: String(recovered._id),
@@ -1728,15 +1727,8 @@ export const listOfficeDocumentContexts = async (
   });
   const items = itemsWithTracking.filter((context: any) => {
     const tracking = context.tracking;
-    if (context.pageType !== "incoming") {
-      const isStandalone = !tracking.relatedIncoming?.id
-        && !context.management?.overrides?.relatedIncomingSoKyHieu?.trim()
-        && !context.observation?.relatedIncomingSoKyHieu?.trim()
-        && context.management?.product?.classification !== "LINKED_RESULT";
-      if (isStandalone && tracking.rawScore === null && effectiveOfficeDocumentReworkCount(context) <= 0) {
-        return false;
-      }
-    }
+    // Standalone products with no score and no rework count are no longer hidden:
+    // the Sản phẩm page lists every outgoing product the ingest recorded.
     if (!actorCanReadOfficeDocument(context, actor, ownerDirectory)) return false;
     if (userId && !selectedUser) return false;
     if (departmentId && !selectedDepartment) return false;
@@ -2430,16 +2422,22 @@ const incomingAssignmentEdit = (context: any, managementInput: unknown) => {
   };
 };
 
-export const updateManagedOfficeDocumentContext = async (
+/**
+ * The checks and the planned write of a managed edit (Story 9.1), shared by the
+ * edit and its preview: the same errors in the same order. Writes nothing.
+ */
+const planManagedOfficeDocumentUpdate = async (
   actor: AuthUser,
   id: string,
   payload: unknown,
+  session: MutationSession = null,
+  preview = false,
 ) => {
   if (!isValidObjectId(id)) throw badRequest("id must be a valid ObjectId.");
   const input = managedInput(payload);
   if (!Object.keys(input).length)
     throw badRequest("At least one managed document field is required.");
-  const context = await OfficeDocumentContextModel.findById(id).lean();
+  const context = await OfficeDocumentContextModel.findById(id, null, session ? { session } : undefined).lean();
   if (!context) throw notFound("Office document context was not found.");
   if (
     actor.role.code !== "ADMIN"
@@ -2461,26 +2459,20 @@ export const updateManagedOfficeDocumentContext = async (
     throw forbidden("Bạn chỉ được sửa sản phẩm do chính mình khai báo.");
   }
   if (actor.role.code !== "SPECIALIST") requireManager(actor);
+  let lockedLink = false;
   if (context.pageType !== "incoming") {
-    const lockedLink = await DocumentResultLinkModel.exists({
+    lockedLink = Boolean(await DocumentResultLinkModel.exists({
       outgoingDocument: context._id,
       status: { $in: ["PENDING_APPROVAL", "APPROVED"] },
-    });
+    }));
     // A submitted or approved product is frozen for its owner so the approval
     // trail stays trustworthy. A leader can still correct it — typically a time
     // that was declared late — and the correction is written into the
-    // management note so the change is never silent.
+    // management note (with the edit, in its transaction) so the change is never silent.
     if (lockedLink && !MANAGER_ROLES.has(actor.role.code)) {
       throw conflict(
         "Sản phẩm đã gửi duyệt hoặc đã duyệt nên không thể sửa trực tiếp.",
       );
-    }
-    if (lockedLink) {
-      await appendOfficeDocumentManagementNote({
-        contextId: String(context._id),
-        organizationId: String(context.organizationId ?? ""),
-        entry: `${actor.fullName || actor.username} đã sửa sản phẩm sau khi gửi duyệt (${Object.keys(input).join(", ")}).`,
-      });
     }
   }
   const { management: managementInput, completed: completedInput, ...observationInput } = input;
@@ -2585,9 +2577,10 @@ export const updateManagedOfficeDocumentContext = async (
     }
   }
   if (relatedIncomingSoKyHieu) {
+    // Review L2 (Epic 9): in the write's transaction; a preview writes nothing.
     await resolveDocumentResultLinkService(actor, {
       soKyHieu: relatedIncomingSoKyHieu,
-    });
+    }, { session: session ?? undefined, backfill: !preview });
   }
   const observationUpdate =
     context.origin === "MANUAL"
@@ -2607,37 +2600,138 @@ export const updateManagedOfficeDocumentContext = async (
   const scoreOnlyEdit = context.pageType === "incoming"
     && Object.keys(input).length === 1
     && Object.keys((managementInput ?? {}) as Input).join() === "manualScore";
-  const updated = await OfficeDocumentContextModel.findByIdAndUpdate(
-    id,
-    {
-      $set: {
-        ...observationUpdate,
-        ...management,
-        ...(Object.prototype.hasOwnProperty.call(observationInput, "soKyHieu")
-          ? {
-              normalizedSoKyHieu: normalizeOfficeDocumentSymbol(
-                normalized.observation.soKyHieu,
-              ),
-            }
-          : {}),
-        ...(context.origin === "MANUAL" && context.pageType === "incoming" && completedInput !== undefined
-          ? {
-              "statusSync.status": completedInput === true ? "COMPLETED" : "PENDING_RESPONSE",
-              "statusSync.completed": completedInput === true,
-              "statusSync.completedRule": completedInput === true ? "MANUAL" : "",
-              "statusSync.completedAt": completedInput === true ? new Date() : null,
-            }
-          : {}),
-      },
+  const set: Record<string, unknown> = {
+    ...observationUpdate,
+    ...management,
+    ...(Object.prototype.hasOwnProperty.call(observationInput, "soKyHieu")
+      ? {
+          normalizedSoKyHieu: normalizeOfficeDocumentSymbol(
+            normalized.observation.soKyHieu,
+          ),
+        }
+      : {}),
+    ...(context.origin === "MANUAL" && context.pageType === "incoming" && completedInput !== undefined
+      ? {
+          "statusSync.status": completedInput === true ? "COMPLETED" : "PENDING_RESPONSE",
+          "statusSync.completed": completedInput === true,
+          "statusSync.completedRule": completedInput === true ? "MANUAL" : "",
+          "statusSync.completedAt": completedInput === true ? new Date() : null,
+        }
+      : {}),
+  };
+  const changedFields = Object.keys(input).flatMap((field) =>
+    field === "management" && managementInput && typeof managementInput === "object" && !Array.isArray(managementInput)
+      ? Object.keys(managementInput).map((key) => `management.${key}`)
+      : [field]);
+  return {
+    context: context as any,
+    set,
+    inputFields: Object.keys(input),
+    changedFields,
+    scoreOnlyEdit,
+    lockedLink,
+    reassigned: assignmentEdit.assignmentMode === "MANUAL",
+    scoreEdit: Object.prototype.hasOwnProperty.call(management, "management.manualScore"),
+    relatedIncomingSoKyHieu,
+  };
+};
+
+type ManagedOfficeDocumentUpdatePlan = Awaited<ReturnType<typeof planManagedOfficeDocumentUpdate>>;
+
+/**
+ * What a managed edit reads or writes (AD-53): the owner and scope, the current
+ * value of every path it overwrites (never updatedAt), the score inputs when it
+ * scores, and the review state a reassignment closes. Ingest refreshing other
+ * fields, or only updatedAt, leaves it unchanged.
+ */
+const managedUpdateFingerprintState = (plan: ManagedOfficeDocumentUpdatePlan) => ({
+  scope: officeDocumentScopeState(plan.context),
+  origin: plan.context.origin ?? null,
+  lockedLink: plan.lockedLink,
+  written: Object.fromEntries(
+    Object.keys(plan.set)
+      .filter((path) => !/(^|\.)updatedAt$/.test(path))
+      .sort()
+      .map((path) => [path, officeDocumentValueAt(plan.context, path)]),
+  ),
+  ...(plan.scoreEdit ? { score: officeDocumentScoreState(plan.context) } : {}),
+  ...(plan.reassigned ? { notRequired: officeDocumentNotRequiredStatus(plan.context) } : {}),
+});
+
+/**
+ * Read-only dry run of a managed edit (Story 9.1): the same checks, in the same
+ * order and with the same errors, as updateManagedOfficeDocumentContext. Returns
+ * the current values of the fields it would write, the planned write and the
+ * fingerprint to pass back as `expectedFingerprint`. Writes nothing.
+ */
+export const previewManagedOfficeDocumentUpdate = async (
+  actor: AuthUser,
+  id: string,
+  payload: unknown,
+) => {
+  const plan = await planManagedOfficeDocumentUpdate(actor, id, payload, null, true);
+  return {
+    data: {
+      id: String(plan.context._id),
+      pageType: plan.context.pageType,
+      current: Object.fromEntries(
+        Object.keys(plan.set).map((path) => [path, officeDocumentValueAt(plan.context, path)]),
+      ),
     },
-    // The list sorts by updatedAt, so bumping it on a score alone would pull the
-    // row away while a leader is scoring down the page. management.updatedAt
-    // still records the edit.
-    { new: true, runValidators: true, ...(scoreOnlyEdit ? { timestamps: false } : {}) },
-  ).lean();
-  if (updated && assignmentEdit.assignmentMode === "MANUAL") {
-    await closeNotRequiredAfterReassignment(actor, context);
-  }
+    change: {
+      changedFields: plan.changedFields,
+      set: plan.set,
+      closesNotRequiredRequest: plan.reassigned && officeDocumentNotRequiredStatus(plan.context) === "PENDING",
+      notesLockedProductEdit: plan.lockedLink,
+      linksRelatedIncoming: plan.relatedIncomingSoKyHieu || null,
+    },
+    fingerprint: officeDocumentFingerprint(managedUpdateFingerprintState(plan)),
+  };
+};
+
+export const updateManagedOfficeDocumentContext = async (
+  actor: AuthUser,
+  id: string,
+  payload: unknown,
+  options: OfficeDocumentMutationOptions = {},
+) => {
+  const { plan, updated } = await runMutation(async (session) => {
+    const plan = await planManagedOfficeDocumentUpdate(actor, id, payload, session);
+    assertOfficeDocumentFingerprint(options.expectedFingerprint, managedUpdateFingerprintState(plan));
+    const { context } = plan;
+    if (plan.lockedLink) {
+      await appendOfficeDocumentManagementNote({
+        contextId: String(context._id),
+        organizationId: String(context.organizationId ?? ""),
+        entry: `${actor.fullName || actor.username} đã sửa sản phẩm sau khi gửi duyệt (${plan.inputFields.join(", ")}).`,
+      }, session);
+    }
+    const updated = await OfficeDocumentContextModel.findByIdAndUpdate(
+      id,
+      { $set: plan.set },
+      // The list sorts by updatedAt, so bumping it on a score alone would pull the
+      // row away while a leader is scoring down the page. management.updatedAt
+      // still records the edit.
+      {
+        new: true,
+        runValidators: true,
+        ...(plan.scoreOnlyEdit ? { timestamps: false } : {}),
+        ...(session ? { session } : {}),
+      },
+    ).lean();
+    let closedNotRequired = false;
+    if (updated && plan.reassigned) {
+      closedNotRequired = await closeNotRequiredAfterReassignment(actor, context, session);
+    }
+    if (updated) {
+      await writeOfficeDocumentAudit(actor, OFFICE_DOCUMENT_AUDIT_ACTIONS.updated, context, {
+        changedFields: plan.changedFields,
+        ...(closedNotRequired ? { closedNotRequired } : {}),
+      }, session);
+    }
+    return { plan, updated };
+  });
+  const { context, relatedIncomingSoKyHieu } = plan;
   let resultLink: any = null;
   // Only build the link when the task actually changed. Re-submitting an
   // unchanged link throws "đã được liên kết", which used to roll back the whole
@@ -2666,17 +2760,26 @@ export const updateManagedOfficeDocumentContext = async (
         soKyHieu: relatedIncomingSoKyHieu,
       });
     } catch (error) {
-      await OfficeDocumentContextModel.updateOne(
-        { _id: id, updatedAt: updated.updatedAt },
-        {
-          $set: {
-            observation: context.observation,
-            management: context.management,
-            statusSync: context.statusSync,
-            normalizedSoKyHieu: context.normalizedSoKyHieu ?? "",
+      // The edit committed before the link service ran; take it back, audited.
+      await runMutation(async (session) => {
+        const reverted = await OfficeDocumentContextModel.updateOne(
+          { _id: id, updatedAt: updated.updatedAt },
+          {
+            $set: {
+              observation: context.observation,
+              management: context.management,
+              statusSync: context.statusSync,
+              normalizedSoKyHieu: context.normalizedSoKyHieu ?? "",
+            },
           },
-        },
-      );
+          session ? { session } : undefined,
+        );
+        if (reverted?.matchedCount) {
+          await writeOfficeDocumentAudit(actor, OFFICE_DOCUMENT_AUDIT_ACTIONS.updateReverted, context, {
+            reason: "RESULT_LINK_FAILED",
+          }, session);
+        }
+      });
       throw error;
     }
   }

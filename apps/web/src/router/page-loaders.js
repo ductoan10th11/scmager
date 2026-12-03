@@ -27,6 +27,7 @@ export const OverdueReportPage = lazyPage(() => import('../pages/OverdueReportPa
 export const LateAssignmentsPage = lazyPage(() => import('../pages/LateAssignmentsPage.vue'))
 export const StatisticsPage = lazyPage(() => import('../pages/StatisticsPage.vue'))
 export const CommuneReportsPage = lazyPage(() => import('../pages/CommuneReportsPage.vue'))
+export const OAuthConsentPage = lazyPage(() => import('../features/mcp/OAuthConsentPage.vue'))
 
 const preloadableRouteComponents = {
   '/users': UsersPage,

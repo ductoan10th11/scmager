@@ -5,32 +5,12 @@ import { AUTH_COOKIE_NAME, parseCookies } from '../utils/cookie';
 import { verifyJwt } from '../utils/jwt';
 import { userRepository } from '../repositories/user.repository';
 import type { AuthUser } from '../types/auth';
+import { toAuthUser } from '../utils/auth-user';
 
 let io: Server | null = null;
 let onIngestSocketConnected: ((socket: Socket) => void) | null = null;
 
-const toAuthUser = (user: any): AuthUser | null => {
-  const role = user?.role;
-  if (!role) return null;
-
-  return {
-    id: String(user._id),
-    email: user.email,
-    username: user.username,
-    fullName: user.fullName,
-    role: {
-      id: String(role._id),
-      code: role.code,
-      name: role.name,
-      level: role.level,
-    },
-    organization: user.organization ? String(user.organization._id ?? user.organization) : null,
-    department: user.department ? String(user.department._id ?? user.department) : null,
-    status: user.status,
-  };
-};
-
-async function authenticateSocketUser(socket: Socket): Promise<AuthUser> {
+export async function authenticateSocketUser(socket: Socket): Promise<AuthUser> {
   const token = parseCookies(socket.handshake.headers.cookie)[AUTH_COOKIE_NAME];
   const payload = token ? verifyJwt(token) : null;
 

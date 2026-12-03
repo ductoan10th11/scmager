@@ -43,6 +43,8 @@ const notificationSchema = new Schema(
         "Timesheet",
         "WorkDeclaration",
         "DocumentResultLink",
+        "McpGrant",
+        "McpAuthRequest",
       ],
       required: true,
     },

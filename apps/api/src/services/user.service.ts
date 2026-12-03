@@ -7,6 +7,10 @@ import { AuthUser } from '../types/auth';
 import { badRequest, conflict, forbidden, notFound } from '../utils/http-error';
 import { hashPassword, verifyPassword } from '../utils/password';
 import { AuditLogModel } from '../models/audit-log.model';
+import type { McpGrantRevokeReason } from '../models/mcp-grant.model';
+import { runMutation, type MutationSession } from '../utils/run-mutation';
+import { mcpGrantService } from './mcp-grant.service';
+import { mcpGrantNoticeService } from './mcp-grant-notice.service';
 
 export type ChangePasswordPayload = {
   currentPassword?: unknown;
@@ -97,6 +101,18 @@ const normalizeText = (value: unknown, field: string, required = false) => {
   if (required && !trimmed) throw badRequest(`${field} is required.`);
 
   return trimmed || undefined;
+};
+
+/** Longest display name (review M2 of 8.13–8.16: names reach MCP previews and every PersonRef). */
+export const USER_FULL_NAME_MAX = 120;
+
+/** `normalizeText` plus the length bound, for create, admin update and own-profile update. */
+const normalizeFullName = (value: unknown, required = false) => {
+  const fullName = normalizeText(value, 'fullName', required);
+  if (fullName && fullName.length > USER_FULL_NAME_MAX) {
+    throw badRequest(`fullName must be at most ${USER_FULL_NAME_MAX} characters.`);
+  }
+  return fullName;
 };
 
 const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -217,8 +233,14 @@ const ensureOwnUpdatePayload = (payload: UpdateUserPayload) => {
   }
 };
 
-const writeUserAudit = async (actor: AuthUser, action: string, user: any, metadata: Record<string, unknown> = {}) => {
-  await AuditLogModel.create({
+const writeUserAudit = async (
+  actor: AuthUser,
+  action: string,
+  user: any,
+  metadata: Record<string, unknown> = {},
+  session?: MutationSession,
+) => {
+  const entry = {
     actor: actor.id,
     action,
     entityModel: 'User',
@@ -226,7 +248,64 @@ const writeUserAudit = async (actor: AuthUser, action: string, user: any, metada
     organization: user.organization ?? actor.organization,
     department: user.department ?? null,
     metadata,
-  });
+  };
+  if (session === undefined) {
+    await AuditLogModel.create(entry);
+    return;
+  }
+  await AuditLogModel.create([entry], { session: session ?? undefined });
+};
+
+/**
+ * Which AD-38 reason, if any, revokes the user's MCP grants after a change
+ * (AD-39). A role change between allowed (non-ADMIN) roles keeps the grant: the
+ * verifier rebuilds `AuthUser` on every call.
+ */
+export const mcpRevokeReasonForUserChange = (change: {
+  statusAfter?: string | null;
+  organizationBefore?: string | null;
+  organizationAfter?: string | null;
+  roleCodeAfter?: string | null;
+  passwordChanged?: boolean;
+}): McpGrantRevokeReason | null => {
+  if (change.statusAfter && change.statusAfter !== 'ACTIVE') return 'USER_DEACTIVATED';
+  if ((change.organizationBefore ?? null) !== (change.organizationAfter ?? null)) return 'ORG_CHANGED';
+  if (change.roleCodeAfter === 'ADMIN') return 'ROLE_NOT_ALLOWED';
+  if (change.passwordChanged) return 'PASSWORD_CHANGED';
+  return null;
+};
+
+type RevokedGrant = Awaited<ReturnType<typeof mcpGrantService.revokeAllForUser>>[number];
+
+const revokeUserGrants = (
+  userId: string,
+  reason: McpGrantRevokeReason | null,
+  actor: AuthUser | null,
+  session: MutationSession,
+): Promise<RevokedGrant[]> => (reason
+  ? mcpGrantService.revokeAllForUser(userId, reason, { session, actorId: actor?.id ?? null })
+  : Promise.resolve([]));
+
+/** Post-commit, best-effort notice to the owner (not for USER_DELETED). */
+const notifyRevokedGrants = async (userId: string, revoked: RevokedGrant[], reason: McpGrantRevokeReason | null, actor: AuthUser | null) => {
+  if (!reason || reason === 'USER_DELETED') return;
+  for (const grant of revoked) {
+    try {
+      await mcpGrantNoticeService.notifyRevoked(userId, grant, reason, actor?.id ?? null);
+    } catch (error) {
+      console.error('MCP grant revoke notification failed:', { message: (error as Error).message });
+    }
+  }
+};
+
+/**
+ * Saves a loaded user document inside `runMutation`. `withTransaction` may run
+ * the callback again after a transient error; a document already saved once
+ * looks clean then, so the paths changed by the caller are marked again.
+ */
+const saveUserInMutation = async (user: any, dirtyPaths: string[], session: MutationSession) => {
+  for (const path of dirtyPaths) user.markModified(path);
+  await userRepository.save(user, session);
 };
 
 const resolveManager = async (value: unknown, organizationId: string | null, targetId?: string) => {
@@ -368,7 +447,7 @@ export const userService = {
     const role = await resolveRole(payload);
     ensureCanAssignRole(actor, role);
     const username = normalizeText(payload.username, 'username', true)?.toLowerCase();
-    const fullName = normalizeText(payload.fullName, 'fullName', true);
+    const fullName = normalizeFullName(payload.fullName, true);
     const position = normalizeText(payload.position, 'position');
     const email = normalizeText(payload.email, 'email', true)?.toLowerCase();
     const password = normalizeText(payload.password, 'password', true);
@@ -415,10 +494,14 @@ export const userService = {
       ensureCanManageUser(actor, user);
     }
 
+    const organizationBefore = objectIdOf((user as any).organization) || null;
+    let roleCodeAfter: string | null = (user as any).role?.code ?? null;
+
     if (payload.role !== undefined || payload.roleCode !== undefined) {
       const role = await resolveRole(payload);
       ensureCanAssignRole(actor, role);
       (user as any).role = (role as any)._id;
+      roleCodeAfter = String((role as any).code);
     }
 
     const username = normalizeText(payload.username, 'username');
@@ -429,7 +512,7 @@ export const userService = {
       (user as any).username = username.toLowerCase();
     }
 
-    const fullName = normalizeText(payload.fullName, 'fullName');
+    const fullName = normalizeFullName(payload.fullName);
     if (fullName) (user as any).fullName = fullName;
 
     if (payload.position !== undefined) {
@@ -484,15 +567,30 @@ export const userService = {
       (user as any).notificationSettings = payload.notificationSettings;
     }
 
-    try {
-      await userRepository.save(user);
-    } catch (error) {
-      if (isDuplicateKeyError(error)) throw conflict('username or email already exists.');
-      throw error;
-    }
-    await writeUserAudit(actor, 'USER_UPDATED', user, {
-      fields: Object.keys(payload).filter((field) => !['password', 'notificationSettings'].includes(field)),
+    const revokeReason = mcpRevokeReasonForUserChange({
+      statusAfter: (user as any).status,
+      organizationBefore,
+      organizationAfter: objectIdOf((user as any).organization) || null,
+      roleCodeAfter,
+      passwordChanged: payload.password !== undefined,
     });
+    const dirtyPaths = (user as any).directModifiedPaths() as string[];
+
+    // AD-39: the user change, its audit and the grant revocation commit together.
+    const revoked = await runMutation(async (session) => {
+      try {
+        await saveUserInMutation(user, dirtyPaths, session);
+      } catch (error) {
+        if (isDuplicateKeyError(error)) throw conflict('username or email already exists.');
+        throw error;
+      }
+      await writeUserAudit(actor, 'USER_UPDATED', user, {
+        fields: Object.keys(payload).filter((field) => !['password', 'notificationSettings'].includes(field)),
+      }, session);
+      return revokeUserGrants(String((user as any)._id), revokeReason, actor, session);
+    });
+    (user as any).$session(null);
+    await notifyRevokedGrants(String((user as any)._id), revoked, revokeReason, actor);
 
     const updated = await userRepository.findPublicById(String((user as any)._id));
     return { data: toSafeUser(updated) };
@@ -506,8 +604,11 @@ export const userService = {
     if (isSelf(actor, user)) throw conflict('You cannot delete your own account.');
     ensureCanManageUser(actor, user);
 
-    await writeUserAudit(actor, 'USER_DELETED', user, { status: (user as any).status });
-    await userRepository.deleteById(userId as string);
+    await runMutation(async (session) => {
+      await writeUserAudit(actor, 'USER_DELETED', user, { status: (user as any).status }, session);
+      await userRepository.deleteById(userId as string, session);
+      await revokeUserGrants(userId as string, 'USER_DELETED', actor, session);
+    });
   },
 
   async changePassword(actor: AuthUser, id: unknown, payload: ChangePasswordPayload) {
@@ -543,12 +644,17 @@ export const userService = {
     }
 
     (user as any).passwordHash = hashPassword(newPassword);
+    const dirtyPaths = (user as any).directModifiedPaths() as string[];
 
-    await userRepository.save(user);
-
-    await writeUserAudit(actor, 'USER_PASSWORD_CHANGED', user, {
-      bySelf: updatingSelf,
+    const revoked = await runMutation(async (session) => {
+      await saveUserInMutation(user, dirtyPaths, session);
+      await writeUserAudit(actor, 'USER_PASSWORD_CHANGED', user, {
+        bySelf: updatingSelf,
+      }, session);
+      return revokeUserGrants(String((user as any)._id), 'PASSWORD_CHANGED', actor, session);
     });
+    (user as any).$session(null);
+    await notifyRevokedGrants(String((user as any)._id), revoked, 'PASSWORD_CHANGED', actor);
 
     return { message: 'Đổi mật khẩu thành công.' };
   },
@@ -580,6 +686,7 @@ export const userService = {
       return;
     }
 
+    const becameAdmin = String((existingAdmin as any).role ?? '') !== String((adminRole as any)._id);
     (existingAdmin as any).role = (adminRole as any)._id;
     (existingAdmin as any).status = 'ACTIVE';
     (existingAdmin as any).isSystemAdmin = true;
@@ -588,6 +695,16 @@ export const userService = {
       (existingAdmin as any).passwordHash = hashPassword(password);
     }
 
-    await userRepository.save(existingAdmin);
+    if (!becameAdmin) {
+      await userRepository.save(existingAdmin);
+      return;
+    }
+    // AD-39: a user turned into ADMIN loses any MCP grant in the same transaction.
+    const dirtyPaths = (existingAdmin as any).directModifiedPaths() as string[];
+    await runMutation(async (session) => {
+      await saveUserInMutation(existingAdmin, dirtyPaths, session);
+      await revokeUserGrants(String((existingAdmin as any)._id), 'ROLE_NOT_ALLOWED', null, session);
+    });
+    (existingAdmin as any).$session(null);
   },
 };

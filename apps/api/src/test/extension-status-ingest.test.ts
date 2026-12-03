@@ -143,3 +143,47 @@ test('a final clerk-created response is completed even before the outgoing docum
     OfficeDocumentContextModel.updateOne = originalUpdateOne;
   }
 });
+
+test('reads are paced apart so the job does not fire a burst the source could flag', async () => {
+  const originalFind = OfficeDocumentContextModel.find;
+  const originalUpdateOne = OfficeDocumentContextModel.updateOne;
+  const DELAY = 40;
+  process.env.EXTENSION_STATUS_INGEST_REQUEST_DELAY_MS = String(DELAY);
+  process.env.EXTENSION_STATUS_INGEST_REQUEST_JITTER_PERCENT = '0';
+  const rows = ['a', 'b', 'c'].map((id) => ({
+    _id: id,
+    pageType: 'incoming',
+    externalDocumentId: `EXT-${id}`,
+    observation: { soKyHieu: `${id}/TEST` },
+    statusSync: { attempts: 0 },
+  }));
+  const chain = { sort: () => chain, limit: () => chain, lean: async () => rows };
+  OfficeDocumentContextModel.find = (() => chain) as unknown as typeof OfficeDocumentContextModel.find;
+  OfficeDocumentContextModel.updateOne = (async () => ({ modifiedCount: 1 })) as unknown as typeof OfficeDocumentContextModel.updateOne;
+
+  const callTimes: number[] = [];
+  try {
+    const result = await runExtensionStatusOnlyIngest({}, {
+      getCsrfToken: async () => 'csrf',
+      getTrackLog: async () => {
+        callTimes.push(Date.now());
+        return [{
+          id: '1', sender: { username: 'u', fullName: 'U' }, receiver: { username: '', fullName: '' },
+          action: '', content: '', comment: '', receivedAt: null, processingAt: null, completedAt: null,
+        }];
+      },
+      resolveDocumentWorkflow: (async () => ({ status: 'IN_PROGRESS', currentAssignee: null, primaryAssignee: null, assignees: [] })) as any,
+      disposeSession: async () => {},
+    });
+    assert.equal(result.selected, 3);
+    assert.equal(callTimes.length, 3, 'every selected document is read once');
+    // Two gaps between three reads, each at least the configured delay (small slack for timer jitter).
+    assert.ok(callTimes[1] - callTimes[0] >= DELAY - 5, `gap 1 = ${callTimes[1] - callTimes[0]}ms`);
+    assert.ok(callTimes[2] - callTimes[1] >= DELAY - 5, `gap 2 = ${callTimes[2] - callTimes[1]}ms`);
+  } finally {
+    delete process.env.EXTENSION_STATUS_INGEST_REQUEST_DELAY_MS;
+    delete process.env.EXTENSION_STATUS_INGEST_REQUEST_JITTER_PERCENT;
+    OfficeDocumentContextModel.find = originalFind;
+    OfficeDocumentContextModel.updateOne = originalUpdateOne;
+  }
+});

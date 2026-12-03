@@ -299,6 +299,18 @@ export const getUnreadCountService = async (actor: AuthUser) => {
   return { data: { count } };
 };
 
+/**
+ * One of the caller's own notifications, scoped exactly like
+ * `markNotificationReadService` (anything else is 404). Read by the MCP
+ * ownership guard of `mark_notification_read` (AD-55).
+ */
+export const getOwnNotificationService = async (actor: AuthUser, id: unknown) => {
+  const notificationId = assertObjectId(id, 'id');
+  const notification = await notificationRepository.findOne({ _id: notificationId, recipient: actor.id });
+  if (!notification) throw notFound('Notification not found.');
+  return { data: notification };
+};
+
 export const markNotificationReadService = async (actor: AuthUser, id: unknown) => {
   const notificationId = assertObjectId(id, 'id');
   const notification = await notificationRepository.markRead(notificationId, actor.id);

@@ -12,7 +12,7 @@ Our extension collects and processes only the administrative document context me
 - **Current User Info**: Logged-in user full name, user ID, and department name.
 
 ## 2. Data Transmission & Security
-- All payload data is transmitted directly to our official server (`https://ework.naot.me`) via encrypted HTTPS.
+- All payload data is transmitted directly to our official server (`https://ework.expsolution.io`) via encrypted HTTPS.
 - Requests are signed with HMAC-SHA256 signatures, timestamps, and nonces to prevent unauthorized tampering or replay attacks.
 
 ## 3. Data Protection & Non-Disclosure
@@ -21,4 +21,4 @@ Our extension collects and processes only the administrative document context me
 - **No Tracking**: The extension does not track browsing history outside the official eOffice domain (`vanphongdientu.langson.gov.vn`).
 
 ## 4. Contact Information
-If you have questions regarding this Privacy Policy, please contact our support team at: `support@naot.me`.
+If you have questions regarding this Privacy Policy, please contact our support team at: `support@expsolution.io`.

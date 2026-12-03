@@ -51,11 +51,17 @@ const numberFromEnv = (name: string, fallback: number) => {
 };
 
 const config = () => ({
-  limit: Math.min(100, Math.max(1, Math.floor(numberFromEnv('EXTENSION_STATUS_INGEST_BATCH_SIZE', 25)))),
+  // A smaller batch with a human-like pause between reads keeps the job from
+  // firing a burst of track-log requests the source could flag as a bot.
+  limit: Math.min(100, Math.max(1, Math.floor(numberFromEnv('EXTENSION_STATUS_INGEST_BATCH_SIZE', 15)))),
   orgPrefix: process.env.LANGSON_ORG_PREFIX ?? 'QLVB_LSN_XATHIENTAN.',
   retryBaseMs: Math.max(1_000, numberFromEnv('EXTENSION_STATUS_INGEST_RETRY_BASE_MS', 60_000)),
   retryMaxMs: Math.max(60_000, numberFromEnv('EXTENSION_STATUS_INGEST_RETRY_MAX_MS', 60 * 60_000)),
   sessionHealDelayMs: Math.max(0, numberFromEnv('LANGSON_INGEST_SESSION_HEAL_DELAY_MS', 2_000)),
+  // Base pause between two track-log reads, spread by requestJitterPercent so no
+  // two reads are exactly the same distance apart. 0 disables pacing.
+  requestDelayMs: Math.max(0, numberFromEnv('EXTENSION_STATUS_INGEST_REQUEST_DELAY_MS', 4_500)),
+  requestJitterPercent: Math.min(90, Math.max(0, numberFromEnv('EXTENSION_STATUS_INGEST_REQUEST_JITTER_PERCENT', 35))),
 });
 
 const messageOf = (error: unknown) => error instanceof Error ? error.message : String(error);
@@ -68,6 +74,14 @@ const safeErrorMessage = (error: unknown) => messageOf(error)
 
 const isSessionError = (error: unknown) => /(401|403|unauthorized|forbidden|login|session|authentication|probe failed)/i.test(messageOf(error));
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+// A pause of base ± jitter%, e.g. 4500ms ± 35% -> ~2.9s..6.1s, so the gap
+// between reads looks like a person clicking, not a fixed-interval scraper.
+const jitteredDelay = (baseMs: number, jitterPercent: number) => {
+  if (baseMs <= 0) return 0;
+  const spread = jitterPercent / 100;
+  return Math.max(0, Math.round(baseMs * (1 + (Math.random() * 2 - 1) * spread)));
+};
 
 const retryAt = (attempts: number, now: Date, c: ReturnType<typeof config>) => {
   const delay = Math.min(c.retryBaseMs * (2 ** Math.max(0, attempts - 1)), c.retryMaxMs);
@@ -146,7 +160,12 @@ export async function runExtensionStatusOnlyIngest(
     return summary;
   }
 
+  let processed = 0;
   for (const context of contexts as any[]) {
+    // Pace every read after the first; a session heal inside the loop already
+    // waits on its own, so this only spaces out the ordinary track-log reads.
+    if (processed > 0) await wait(jitteredDelay(c.requestDelayMs, c.requestJitterPercent));
+    processed += 1;
     try {
       let trackLogs: TrackLogItem[];
       try {

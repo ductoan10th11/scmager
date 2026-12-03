@@ -32,6 +32,10 @@ import { buildPerformanceWorkbook } from "../services/performance-export.service
 import { importPerformanceWorkbook, parsePerformanceWorkbook } from "../services/performance-import.service";
 import { performanceOverviewService } from "../services/performance.service";
 import { assertSourceDocumentCanBeLinked } from "../services/work-declaration.service";
+import { stubOfficeDocumentMutations } from "./helpers/office-mutation-stubs";
+
+// Story 9.1: the writes run in runMutation with an AuditLog row; no Mongo here.
+const audits = stubOfficeDocumentMutations();
 
 const organization = "64b000000000000000000001";
 const departmentA = "64b0000000000000000000a1";
@@ -1066,4 +1070,22 @@ test("nothing new can be attached to a confirmed task until it is restored", asy
   } finally {
     restore();
   }
+});
+
+test("each transition leaves one audit row and a refused one none (Story 9.1)", async () => {
+  audits.length = 0;
+  await withDocument(incoming(), async () => {
+    await requestOfficeDocumentNotRequiredService(owner, documentId, { reason: "Giao nhầm" });
+    await assert.rejects(cancelOfficeDocumentNotRequiredService(otherSpecialist, documentId), refusedWith(403));
+    await decideOfficeDocumentNotRequiredService(ownLeader, documentId, { accept: true });
+    await restoreOfficeDocumentNotRequiredService(chief, documentId, {});
+    await discardOfficeDocumentService(chief, documentId, { reason: "Bỏ" });
+  });
+  assert.deepEqual(audits.map((row) => row.action), [
+    "OFFICE_DOCUMENT_NOT_REQUIRED_REQUESTED",
+    "OFFICE_DOCUMENT_NOT_REQUIRED_CONFIRMED",
+    "OFFICE_DOCUMENT_NOT_REQUIRED_RESTORED",
+    "OFFICE_DOCUMENT_DISCARDED",
+  ]);
+  assert.ok(audits.every((row) => row.entityModel === "IncomingDocument" && String(row.entityId) === documentId));
 });

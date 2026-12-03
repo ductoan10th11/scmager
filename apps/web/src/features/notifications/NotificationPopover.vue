@@ -2,7 +2,7 @@
 import { onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { io } from 'socket.io-client'
-import { AlertTriangle, Bell, CheckCheck, CheckCircle2, Clock3, FileText, Forward, Loader2, RotateCcw, Send, Ban } from 'lucide-vue-next'
+import { AlertTriangle, Bell, Bot, CheckCheck, CheckCircle2, Clock3, FileText, Forward, Loader2, RotateCcw, Send, Ban, ShieldAlert, Unplug } from 'lucide-vue-next'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Button } from '@/components/ui/button'
 import { http } from '@/shared/api/http'
@@ -37,6 +37,12 @@ const typeLabels = {
   DOCUMENT_RESULT_FORWARDED: 'Sản phẩm chuyển duyệt',
   DOCUMENT_RESULT_APPROVED: 'Sản phẩm đã duyệt',
   DOCUMENT_RESULT_RETURNED: 'Sản phẩm cần bổ sung',
+  MCP_GRANT_CREATED: 'Đã kết nối Claude',
+  MCP_GRANT_EXPIRING: 'Kết nối Claude sắp hết hạn',
+  MCP_GRANT_EXPIRED: 'Kết nối Claude đã hết hạn',
+  MCP_GRANT_REVOKED: 'Kết nối Claude bị thu hồi',
+  MCP_CONSENT_LOCKED: 'Yêu cầu kết nối Claude bị hủy',
+  MCP_ORG_DISABLED: 'Tổ chức tắt kết nối Claude',
 }
 
 const defaultTypeMeta = { icon: Bell, class: 'bg-zinc-100 text-zinc-600' }
@@ -61,6 +67,12 @@ const typeMeta = {
   DOCUMENT_RESULT_FORWARDED: { icon: Forward, class: 'bg-indigo-50 text-indigo-700' },
   DOCUMENT_RESULT_APPROVED: { icon: CheckCircle2, class: 'bg-emerald-50 text-emerald-700' },
   DOCUMENT_RESULT_RETURNED: { icon: RotateCcw, class: 'bg-amber-50 text-amber-700' },
+  MCP_GRANT_CREATED: { icon: Bot, class: 'bg-violet-50 text-violet-700' },
+  MCP_GRANT_EXPIRING: { icon: Clock3, class: 'bg-amber-50 text-amber-700' },
+  MCP_GRANT_EXPIRED: { icon: Clock3, class: 'bg-zinc-100 text-zinc-700' },
+  MCP_GRANT_REVOKED: { icon: Unplug, class: 'bg-rose-50 text-rose-700' },
+  MCP_CONSENT_LOCKED: { icon: ShieldAlert, class: 'bg-rose-50 text-rose-700' },
+  MCP_ORG_DISABLED: { icon: Ban, class: 'bg-amber-50 text-amber-700' },
 }
 
 const fetchUnreadCount = async () => {
@@ -114,6 +126,8 @@ const openNotification = async (item) => {
     router.push({ path: '/office-documents', query: focus })
   } else if (['WorkDeclaration', 'Task'].includes(item.relatedModel)) {
     router.push({ path: '/assignments', query: focus })
+  } else if (['McpGrant', 'McpAuthRequest'].includes(item.relatedModel)) {
+    router.push({ path: '/settings', query: { tab: 'mcp' } })
   }
 }
 

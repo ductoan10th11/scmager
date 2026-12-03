@@ -20,6 +20,7 @@ import documentResultLinkRoutes from "./document-result-link.route";
 import { extensionOfficeDocumentContextRoutes, officeDocumentContextRoutes } from "./office-document-context.route";
 import officeDocumentReportRoutes from "./office-document-report.route";
 import communeStatRoutes from "./commune-stat.route";
+import mcpConnectionRoutes from "./mcp-connection.route";
 import { healthService } from "../services/health.service";
 
 const router = Router();
@@ -59,4 +60,5 @@ router.use("/performance", performanceRoutes);
 router.use("/reports", officeDocumentReportRoutes);
 router.use("/commune-stats", communeStatRoutes);
 router.use("/policy", policyRoutes);
+router.use("/mcp-connections", mcpConnectionRoutes);
 export default router;

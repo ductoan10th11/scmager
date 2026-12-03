@@ -1,0 +1,368 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Báo cáo hệ thống eWork — Xã Thiện Tân</title>
+<style>
+  :root {
+    --bg: #f4f6fa;
+    --paper: #ffffff;
+    --ink: #1c2733;
+    --muted: #5d6b7a;
+    --line: #e3e8ef;
+    --blue: #2563eb;
+    --blue-soft: #e8effd;
+    --green: #15803d;
+    --green-soft: #e7f5ec;
+    --amber: #b45309;
+    --amber-soft: #fdf3e2;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    height: 100%;
+    background: var(--bg);
+    overflow: hidden;
+    font-family: "Segoe UI", "Inter", Roboto, "Helvetica Neue", Arial, sans-serif;
+    color: var(--ink);
+  }
+  #viewport { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  #stage { width: 1280px; height: 720px; position: relative; transform-origin: center center; }
+
+  .slide {
+    position: absolute; inset: 0;
+    background: var(--paper);
+    border-radius: 14px;
+    box-shadow: 0 4px 24px rgba(20, 40, 80, 0.08);
+    padding: 56px 72px 64px;
+    display: none; flex-direction: column;
+  }
+  .slide.active { display: flex; }
+
+  .kicker { font-size: 15px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--blue); margin-bottom: 10px; }
+  h1 { font-size: 40px; line-height: 1.2; font-weight: 700; margin-bottom: 14px; }
+  .lead { font-size: 21px; line-height: 1.5; color: var(--muted); max-width: 1000px; }
+  .body { flex: 1; display: flex; flex-direction: column; justify-content: center; }
+  .note { margin-top: auto; font-size: 15px; color: var(--muted); }
+  .footer { position: absolute; left: 72px; bottom: 24px; font-size: 13px; color: #9aa6b4; }
+
+  /* Cover */
+  .cover { justify-content: center; background: linear-gradient(135deg, #ffffff 0%, #eef3fd 100%); }
+  .cover .brand { font-size: 22px; font-weight: 700; color: var(--blue); margin-bottom: 28px; }
+  .cover h1 { font-size: 58px; margin-bottom: 18px; }
+  .cover .lead { font-size: 24px; }
+  .cover .meta { margin-top: 48px; font-size: 18px; color: var(--muted); line-height: 1.7; }
+
+  /* Flow */
+  .flow { display: flex; align-items: stretch; gap: 22px; margin-top: 44px; }
+  .flow .step { flex: 1; background: var(--blue-soft); border-radius: 14px; padding: 28px 26px; }
+  .flow .step b { display: block; font-size: 24px; margin-bottom: 10px; }
+  .flow .step span { font-size: 18px; line-height: 1.5; color: var(--muted); }
+  .flow .arrow { display: flex; align-items: center; font-size: 36px; color: var(--blue); }
+
+  /* Cards */
+  .grid { display: grid; gap: 18px; margin-top: 30px; }
+  .g4 { grid-template-columns: repeat(4, 1fr); }
+  .g3 { grid-template-columns: repeat(3, 1fr); }
+  .g2 { grid-template-columns: repeat(2, 1fr); }
+  .card { border: 1px solid var(--line); border-radius: 12px; padding: 20px 22px; background: #fff; }
+  .card .ico { width: 40px; height: 40px; border-radius: 10px; background: var(--blue-soft); color: var(--blue); display: flex; align-items: center; justify-content: center; font-size: 20px; font-weight: 700; margin-bottom: 12px; }
+  .card b { display: block; font-size: 19px; margin-bottom: 6px; }
+  .card span { font-size: 16px; line-height: 1.45; color: var(--muted); }
+
+  /* Benefits */
+  .benefits { display: grid; grid-template-columns: 1fr 1fr; gap: 18px 40px; margin-top: 34px; }
+  .benefit { display: flex; gap: 18px; align-items: flex-start; }
+  .benefit .num { flex: none; width: 44px; height: 44px; border-radius: 50%; background: var(--green-soft); color: var(--green); font-weight: 700; font-size: 20px; display: flex; align-items: center; justify-content: center; }
+  .benefit b { display: block; font-size: 20px; margin-bottom: 4px; }
+  .benefit span { font-size: 17px; line-height: 1.45; color: var(--muted); }
+
+  /* Stats */
+  .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; margin-top: 34px; }
+  .stat { background: var(--bg); border-radius: 14px; padding: 26px 28px; }
+  .stat .v { font-size: 52px; font-weight: 700; color: var(--blue); line-height: 1.1; }
+  .stat .l { font-size: 18px; color: var(--ink); margin-top: 8px; }
+  .stat .s { font-size: 15px; color: var(--muted); margin-top: 4px; }
+
+  /* Column chart */
+  .chart { display: flex; align-items: flex-end; gap: 40px; height: 330px; margin-top: 36px; padding: 0 20px; border-bottom: 2px solid var(--line); }
+  .col { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: flex-end; height: 100%; }
+  .col .val { font-size: 22px; font-weight: 700; margin-bottom: 8px; }
+  .col .bar { width: 100%; max-width: 130px; background: var(--blue); border-radius: 8px 8px 0 0; }
+  .col .bar.partial { background: repeating-linear-gradient(45deg, #9db8f2, #9db8f2 8px, #b9cdf6 8px, #b9cdf6 16px); }
+  .labels { display: flex; gap: 40px; padding: 12px 20px 0; }
+  .labels div { flex: 1; text-align: center; font-size: 17px; color: var(--muted); }
+  .labels div b { display: block; color: var(--ink); font-size: 18px; }
+
+  /* Horizontal bars */
+  .hbars { margin-top: 30px; display: flex; flex-direction: column; gap: 13px; }
+  .hrow { display: grid; grid-template-columns: 330px 1fr 80px; align-items: center; gap: 18px; font-size: 18px; }
+  .hrow .track { background: var(--bg); border-radius: 6px; height: 26px; }
+  .hrow .fill { background: var(--blue); height: 100%; border-radius: 6px; }
+  .hrow .n { font-weight: 700; text-align: right; }
+
+  /* Split numbers */
+  .split { display: grid; grid-template-columns: 1fr 1fr; gap: 26px; margin-top: 34px; }
+  .panel { border: 1px solid var(--line); border-radius: 14px; padding: 28px 30px; }
+  .panel h3 { font-size: 22px; margin-bottom: 18px; }
+  .panel p { font-size: 18px; line-height: 1.55; color: var(--muted); }
+  .bigline { display: flex; align-items: baseline; gap: 12px; margin-bottom: 14px; }
+  .bigline .v { font-size: 46px; font-weight: 700; }
+  .bigline .l { font-size: 18px; color: var(--muted); }
+  .stack { display: flex; height: 30px; border-radius: 8px; overflow: hidden; margin: 6px 0 12px; }
+  .stack div { height: 100%; }
+  .legend { display: flex; gap: 24px; font-size: 16px; color: var(--muted); }
+  .legend i { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: 6px; vertical-align: -1px; }
+
+  /* Table */
+  table { width: 100%; border-collapse: collapse; margin-top: 28px; font-size: 19px; }
+  td { padding: 15px 8px; border-bottom: 1px solid var(--line); }
+  td:last-child { text-align: right; font-weight: 700; white-space: nowrap; }
+  td small { display: block; font-size: 15px; color: var(--muted); font-weight: 400; }
+
+  /* Next steps */
+  .steps { list-style: none; margin-top: 26px; display: flex; flex-direction: column; gap: 14px; }
+  .steps li { display: flex; gap: 16px; align-items: flex-start; font-size: 19px; line-height: 1.45; }
+  .steps li .num { flex: none; width: 34px; height: 34px; border-radius: 50%; background: var(--blue); color: #fff; font-weight: 700; display: flex; align-items: center; justify-content: center; font-size: 16px; margin-top: 1px; }
+  .callout { background: var(--green-soft); border-radius: 12px; padding: 20px 24px; font-size: 19px; line-height: 1.5; margin-top: 26px; }
+
+  /* KPI sheet image: the export's title row is cropped off */
+  .sheet { margin: 18px auto 0; width: 1000px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; height: 402px; }
+  .sheet img { display: block; width: 100%; margin-top: -19px; }
+
+  /* HUD */
+  #hud { position: fixed; right: 18px; bottom: 14px; display: flex; align-items: center; gap: 10px; font-size: 14px; color: var(--muted); }
+  #hud button { border: 1px solid var(--line); background: #fff; color: var(--ink); border-radius: 8px; width: 34px; height: 30px; cursor: pointer; font-size: 15px; }
+  #hud button:hover { background: var(--blue-soft); }
+  #progress-wrap { position: fixed; left: 0; right: 0; top: 0; height: 4px; background: transparent; }
+  #progress { height: 100%; background: var(--blue); width: 0; transition: width .25s; }
+</style>
+</head>
+<body>
+<div id="progress-wrap"><div id="progress"></div></div>
+<div id="viewport"><div id="stage">
+
+<!-- 1. Cover -->
+<section class="slide cover active">
+  <div class="brand">eWork</div>
+  <h1>Báo cáo hệ thống quản lý công việc<br>và đánh giá KPI cấp xã</h1>
+  <p class="lead">Hệ thống làm được gì, mang lại lợi ích gì, và số liệu vận hành thực tế.</p>
+  <div class="meta">
+    Đơn vị áp dụng: UBND Xã Thiện Tân<br>
+    Thời gian vận hành được báo cáo: 22/7/2026 – 02/12/2026
+  </div>
+</section>
+
+<!-- 2. What it is -->
+<section class="slide">
+  <div class="kicker">Giới thiệu</div>
+  <h1>eWork là gì?</h1>
+  <p class="lead">eWork nối với phần mềm quản lý văn bản eOffice: văn bản đến tự trở thành nhiệm vụ, được theo dõi đến khi hoàn thành và tính điểm KPI hằng tháng.</p>
+  <div class="flow">
+    <div class="step"><b>1. Văn bản trên eOffice</b><span>Cán bộ vẫn xử lý văn bản như hiện nay, không thay đổi cách làm.</span></div>
+    <div class="arrow">→</div>
+    <div class="step"><b>2. Nhiệm vụ trên eWork</b><span>Có hạn xử lý, người chịu trách nhiệm, trạng thái và kết quả.</span></div>
+    <div class="arrow">→</div>
+    <div class="step"><b>3. Báo cáo và KPI</b><span>Lãnh đạo theo dõi tiến độ; điểm KPI và bảng Phụ lục 4 được lập tự động.</span></div>
+  </div>
+  <div class="note">Phục vụ 5 nhóm người dùng: Lãnh đạo UBND xã, Chánh Văn phòng, Lãnh đạo phòng, Chuyên viên, Quản trị hệ thống. Mỗi người chỉ thấy dữ liệu trong phạm vi trách nhiệm của mình.</div>
+</section>
+
+<!-- 3. Features -->
+<section class="slide">
+  <div class="kicker">Chức năng</div>
+  <h1>Hệ thống làm được gì</h1>
+  <div class="grid g4">
+    <div class="card"><div class="ico">↓</div><b>Tiếp nhận tự động</b><span>Văn bản đến, văn bản đi được đưa từ eOffice sang, không nhập lại.</span></div>
+    <div class="card"><div class="ico">⏱</div><b>Theo dõi hạn xử lý</b><span>Biết văn bản nào đúng hạn, sắp đến hạn, quá hạn, đang dừng ở đâu.</span></div>
+    <div class="card"><div class="ico">✓</div><b>Ghi nhận kết quả</b><span>Nộp văn bản đi làm kết quả, duyệt theo cấp, trả lại để làm lại.</span></div>
+    <div class="card"><div class="ico">▦</div><b>Lịch công việc</b><span>Ghi nhận cả việc không xuất phát từ văn bản: tự khai báo hoặc được giao.</span></div>
+    <div class="card"><div class="ico">★</div><b>Đánh giá KPI tháng</b><span>Tự tính điểm, nhập và xuất bảng điểm đúng mẫu Phụ lục 4.</span></div>
+    <div class="card"><div class="ico">⚖</div><b>Xử lý ngoại lệ</b><span>Khiếu nại điểm, loại bỏ việc không cần làm; có lịch sử quyết định.</span></div>
+    <div class="card"><div class="ico">▤</div><b>Báo cáo điều hành</b><span>Báo cáo quá hạn, chậm giao việc, bảng điều hành; xuất Excel.</span></div>
+    <div class="card"><div class="ico">✦</div><b>Hỗ trợ bằng AI</b><span>Trích chỉ tiêu từ báo cáo kinh tế – xã hội; tạo việc bằng hội thoại.</span></div>
+  </div>
+</section>
+
+<!-- 4. Benefits -->
+<section class="slide">
+  <div class="kicker">Lợi ích</div>
+  <h1>Hệ thống mang lại gì cho xã</h1>
+  <div class="benefits">
+    <div class="benefit"><div class="num">1</div><div><b>Giảm nhập liệu thủ công</b><span>99,4% nhiệm vụ được đưa vào tự động từ eOffice.</span></div></div>
+    <div class="benefit"><div class="num">2</div><div><b>Nắm tình hình tức thời</b><span>Thấy ngay việc sắp đến hạn, quá hạn, đang ở khâu nào, ai đang giữ.</span></div></div>
+    <div class="benefit"><div class="num">3</div><div><b>Phát hiện điểm nghẽn</b><span>Chỉ ra văn bản dừng lâu ở cấp phòng mà chưa giao cho chuyên viên.</span></div></div>
+    <div class="benefit"><div class="num">4</div><div><b>KPI khách quan, thống nhất</b><span>Một quy tắc chung cho mọi người, tính từ dữ liệu xử lý thực tế.</span></div></div>
+    <div class="benefit"><div class="num">5</div><div><b>Minh bạch, có căn cứ</b><span>Mỗi lần giao, duyệt, trả lại, điều chỉnh điểm đều ghi người, thời điểm, lý do.</span></div></div>
+    <div class="benefit"><div class="num">6</div><div><b>Không đổi cách làm việc</b><span>Cán bộ vẫn dùng eOffice; eWork bổ sung lớp theo dõi và đánh giá.</span></div></div>
+  </div>
+</section>
+
+<!-- 5. Scale -->
+<section class="slide">
+  <div class="kicker">Số liệu vận hành · Xã Thiện Tân</div>
+  <h1>Quy mô sử dụng</h1>
+  <div class="stats">
+    <div class="stat"><div class="v">3.291</div><div class="l">nhiệm vụ đã theo dõi</div><div class="s">văn bản đến có hạn xử lý</div></div>
+    <div class="stat"><div class="v">702</div><div class="l">sản phẩm đã ghi nhận</div><div class="s">văn bản đi</div></div>
+    <div class="stat"><div class="v">99,4%</div><div class="l">nhiệm vụ nhập tự động</div><div class="s">3.270 / 3.291 từ eOffice</div></div>
+    <div class="stat"><div class="v">71</div><div class="l">tài khoản người dùng</div><div class="s">6 Lãnh đạo xã · 2 Chánh VP · 18 Lãnh đạo phòng · 45 Chuyên viên</div></div>
+    <div class="stat"><div class="v">11</div><div class="l">phòng ban, đơn vị</div><div class="s">trong UBND xã</div></div>
+    <div class="stat"><div class="v">399</div><div class="l">văn bản cập nhật trong 7 ngày</div><div class="s">20 – 113 văn bản mỗi ngày</div></div>
+  </div>
+  <div class="footer">Số liệu ngày 02/12/2026</div>
+</section>
+
+<!-- 6. Monthly volume -->
+<section class="slide">
+  <div class="kicker">Số liệu vận hành · Xã Thiện Tân</div>
+  <h1>Khối lượng nhiệm vụ tăng gần 4 lần từ tháng 10</h1>
+  <p class="lead">Số nhiệm vụ được theo dõi mỗi tháng, và số cán bộ có nhiệm vụ trong tháng.</p>
+  <div class="chart">
+    <div class="col"><div class="val">166</div><div class="bar" style="height: calc(166 / 1774 * 270px)"></div></div>
+    <div class="col"><div class="val">384</div><div class="bar" style="height: calc(384 / 1774 * 270px)"></div></div>
+    <div class="col"><div class="val">1.467</div><div class="bar" style="height: calc(1467 / 1774 * 270px)"></div></div>
+    <div class="col"><div class="val">1.774</div><div class="bar" style="height: 270px"></div></div>
+    <div class="col"><div class="val">150</div><div class="bar partial" style="height: calc(150 / 1774 * 270px)"></div></div>
+  </div>
+  <div class="labels">
+    <div><b>Tháng 8</b>13 cán bộ</div>
+    <div><b>Tháng 9</b>34 cán bộ</div>
+    <div><b>Tháng 10</b>40 cán bộ</div>
+    <div><b>Tháng 11</b>35 cán bộ</div>
+    <div><b>Tháng 12</b>20 cán bộ · đến 02/12</div>
+  </div>
+</section>
+
+<!-- 7. By unit -->
+<section class="slide">
+  <div class="kicker">Số liệu vận hành · Xã Thiện Tân</div>
+  <h1>Nhiệm vụ theo đơn vị</h1>
+  <div class="hbars">
+    <div class="hrow"><div>Phòng Văn hóa – Xã hội</div><div class="track"><div class="fill" style="width:100%"></div></div><div class="n">1.040</div></div>
+    <div class="hrow"><div>Phòng Kinh tế</div><div class="track"><div class="fill" style="width:87.2%"></div></div><div class="n">907</div></div>
+    <div class="hrow"><div>Văn phòng HĐND và UBND</div><div class="track"><div class="fill" style="width:72.1%"></div></div><div class="n">750</div></div>
+    <div class="hrow"><div>Trạm Y tế xã</div><div class="track"><div class="fill" style="width:41.5%"></div></div><div class="n">432</div></div>
+    <div class="hrow"><div>Lãnh đạo HĐND và UBND</div><div class="track"><div class="fill" style="width:4.9%"></div></div><div class="n">51</div></div>
+    <div class="hrow"><div>Trung tâm Dịch vụ công ích</div><div class="track"><div class="fill" style="width:4.2%"></div></div><div class="n">44</div></div>
+    <div class="hrow"><div>Ban Văn hóa – Xã hội</div><div class="track"><div class="fill" style="width:3.5%"></div></div><div class="n">36</div></div>
+    <div class="hrow"><div>Trung tâm Phục vụ hành chính công</div><div class="track"><div class="fill" style="width:2.9%"></div></div><div class="n">30</div></div>
+  </div>
+  <div class="footer">Tổng số nhiệm vụ có hạn xử lý, 22/7 – 02/12/2026</div>
+</section>
+
+<!-- 8. Deadlines & bottlenecks -->
+<section class="slide">
+  <div class="kicker">Số liệu vận hành · Xã Thiện Tân</div>
+  <h1>Theo dõi hạn xử lý và điểm nghẽn</h1>
+  <div class="split">
+    <div class="panel">
+      <h3>Nhiệm vụ đã hoàn thành</h3>
+      <div class="bigline"><span class="v">487</span><span class="l">nhiệm vụ</span></div>
+      <div class="stack">
+        <div style="width:31.8%; background:#16a34a"></div>
+        <div style="width:68.2%; background:#f59e0b"></div>
+      </div>
+      <div class="legend"><span><i style="background:#16a34a"></i>155 đúng hạn</span><span><i style="background:#f59e0b"></i>332 trễ hạn</span></div>
+      <p style="margin-top:18px">Ngày làm việc trễ được trừ trực tiếp vào điểm KPI: 98 ngày (tháng 8), 63 ngày (tháng 9), 315 ngày (tháng 10).</p>
+    </div>
+    <div class="panel">
+      <h3>Văn bản dừng ở cấp phòng</h3>
+      <div class="bigline"><span class="v">301</span><span class="l">văn bản chưa giao chuyên viên</span></div>
+      <p>Thời gian giữ trung bình khoảng <b style="color:var(--ink)">53 ngày</b>, thuộc 7 đơn vị.</p>
+      <p style="margin-top:12px">Hệ thống đưa ra danh sách cụ thể từng văn bản để lãnh đạo xã đôn đốc.</p>
+    </div>
+  </div>
+  <div class="note">Tính theo luồng chuyển văn bản trên eOffice cập nhật đến 24/10/2026.</div>
+</section>
+
+<!-- 9. KPI sheet sample -->
+<section class="slide">
+  <div class="kicker">Đánh giá KPI</div>
+  <h1>Bảng điểm Phụ lục 4 được lập tự động</h1>
+  <p class="lead" style="font-size:19px">Mỗi cán bộ có bảng kết quả theo đúng mẫu: số lượng, tiến độ, chất lượng, trừ điểm theo ngày chậm và lần làm lại.</p>
+  <div class="sheet"><img src="../images/baocao.png" alt="Bảng kết quả thực hiện nhiệm vụ của một chuyên viên, xuất từ eWork"></div>
+  <div class="footer">Bảng điểm thực tế của một chuyên viên, xuất từ eWork ra Excel</div>
+</section>
+
+<!-- 10. Results & evaluation -->
+<section class="slide">
+  <div class="kicker">Số liệu vận hành · Xã Thiện Tân</div>
+  <h1>Ghi nhận kết quả và đánh giá</h1>
+  <table>
+    <tr><td>Văn bản đi có điểm ghi nhận<small>tổng 657,8 điểm</small></td><td>452</td></tr>
+    <tr><td>Nhiệm vụ đã có điểm<small>từ eOffice, chấm trực tiếp hoặc nhập bảng điểm</small></td><td>150</td></tr>
+    <tr><td>Kết quả nhiệm vụ được duyệt qua luồng duyệt</td><td>5</td></tr>
+    <tr><td>Công việc khai báo trong lịch công việc</td><td>12</td></tr>
+    <tr><td>Thông báo đã gửi tới cán bộ</td><td>835</td></tr>
+    <tr><td>Báo cáo kinh tế – xã hội đã trích xuất<small>26 chỉ tiêu đã xác nhận</small></td><td>6</td></tr>
+  </table>
+  <div class="note">Các chức năng chấm điểm, duyệt kết quả và lịch công việc đang được sử dụng ở mức thử nghiệm.</div>
+</section>
+
+<!-- 10. Conclusion -->
+<section class="slide">
+  <div class="kicker">Đánh giá chung</div>
+  <h1>Kết quả và bước tiếp theo</h1>
+  <div class="callout">Sau hơn 4 tháng, hệ thống vận hành ổn định ở khâu tự động tiếp nhận và theo dõi văn bản, với trên 1.400 nhiệm vụ mỗi tháng từ tháng 10, và đã chỉ ra các điểm chậm trong xử lý, giao việc.</div>
+  <ul class="steps">
+    <li><span class="num">1</span><span>Cập nhật lại trạng thái xử lý các văn bản từ 24/10/2026 để số liệu tháng 11–12 chính xác.</span></li>
+    <li><span class="num">2</span><span>Thống nhất cách ghi điểm cho từng nhiệm vụ; mỗi phòng có đầu mối phụ trách.</span></li>
+    <li><span class="num">3</span><span>Đưa báo cáo chậm giao việc và quá hạn vào giao ban định kỳ của UBND xã.</span></li>
+    <li><span class="num">4</span><span>Tập huấn bổ sung về nộp, duyệt kết quả và lịch công việc.</span></li>
+    <li><span class="num">5</span><span>Mở rộng sang các xã, phường khác sau khi hoàn tất đánh giá tại Xã Thiện Tân.</span></li>
+  </ul>
+</section>
+
+</div></div>
+
+<div id="hud">
+  <button onclick="nav(-1)" title="Trang trước">‹</button>
+  <span id="counter"></span>
+  <button onclick="nav(1)" title="Trang sau">›</button>
+  <button onclick="toggleFS()" title="Toàn màn hình (F)">⛶</button>
+</div>
+
+<script>
+  const slides = Array.from(document.querySelectorAll('.slide'));
+  let cur = Math.min(Math.max((parseInt(location.hash.slice(1)) || 1) - 1, 0), slides.length - 1);
+
+  function show(i) {
+    cur = Math.min(Math.max(i, 0), slides.length - 1);
+    slides.forEach((s, k) => s.classList.toggle('active', k === cur));
+    document.getElementById('counter').textContent = (cur + 1) + ' / ' + slides.length;
+    document.getElementById('progress').style.width = ((cur + 1) / slides.length * 100) + '%';
+    history.replaceState(null, '', '#' + (cur + 1));
+  }
+  function nav(d) { show(cur + d); }
+  function toggleFS() {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen();
+  }
+  function fit() {
+    const s = Math.min(innerWidth / 1320, innerHeight / 760);
+    document.getElementById('stage').style.transform = 'scale(' + s + ')';
+  }
+
+  addEventListener('resize', fit);
+  addEventListener('keydown', (e) => {
+    if (['ArrowRight', 'PageDown', ' '].includes(e.key)) { e.preventDefault(); nav(1); }
+    else if (['ArrowLeft', 'PageUp'].includes(e.key)) { e.preventDefault(); nav(-1); }
+    else if (e.key === 'Home') show(0);
+    else if (e.key === 'End') show(slides.length - 1);
+    else if (e.key.toLowerCase() === 'f') toggleFS();
+  });
+  addEventListener('click', (e) => {
+    if (e.target.closest('#hud')) return;
+    nav(e.clientX > innerWidth / 2 ? 1 : -1);
+  });
+  addEventListener('hashchange', () => {
+    const n = parseInt(location.hash.slice(1));
+    if (n >= 1 && n <= slides.length) show(n - 1);
+  });
+
+  fit();
+  show(cur);
+</script>
+</body>
+</html>

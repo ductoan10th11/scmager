@@ -1,9 +1,10 @@
 <script setup>
-import { computed, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   AlertCircle,
   Bell,
+  Bot,
   CheckCircle2,
   Eye,
   EyeOff,
@@ -34,17 +35,28 @@ const route = useRoute()
 const router = useRouter()
 const { user, logout } = useAuth()
 
+// `?tab=` ↔ tab (Story 8.11): profile (default, no query), settings, mcp.
+const ACCOUNT_TABS = ['profile', 'settings', 'mcp']
+const McpTab = defineAsyncComponent(() => import('@/features/mcp/McpTab.vue'))
+
 const activeTab = computed({
   get() {
-    return route.query.tab === 'settings' ? 'settings' : 'profile'
+    return ACCOUNT_TABS.includes(route.query.tab) ? route.query.tab : 'profile'
   },
   set(value) {
+    const tab = ACCOUNT_TABS.includes(value) ? value : 'profile'
+    if (tab === activeTab.value) return
     router.replace({
       path: '/settings',
-      query: value === 'profile' ? {} : { tab: value },
+      query: tab === 'profile' ? {} : { tab },
     })
   },
 })
+
+// A deep-link with an unknown tab opens Profile and drops the stale query.
+watch(() => route.query.tab, (tab) => {
+  if (tab !== undefined && !ACCOUNT_TABS.includes(tab)) router.replace({ path: route.path, query: {} })
+}, { immediate: true })
 
 const initials = computed(() => {
   const name = user.value?.fullName || user.value?.email || 'U'
@@ -185,6 +197,10 @@ onMounted(loadExtensionVersion)
             <SlidersHorizontal class="w-4 h-4" />
             Setting
           </TabsTrigger>
+          <TabsTrigger value="mcp" class="rounded-full px-5 gap-2 whitespace-nowrap shrink-0">
+            <Bot class="w-4 h-4" />
+            MCP
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="profile" class="mt-0">
@@ -320,6 +336,10 @@ onMounted(loadExtensionVersion)
               </div>
             </article>
           </div>
+        </TabsContent>
+
+        <TabsContent value="mcp" class="mt-0">
+          <McpTab />
         </TabsContent>
       </Tabs>
     </div>

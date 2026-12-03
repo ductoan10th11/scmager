@@ -1,42 +1,106 @@
+# Production stack of this host (2026-12-03): Mongo 8.0.38 replica set, API and worker run the repo mounted at /app on
+# the stock Node image (apps/api/dist is built on the host: `cd apps/api && npx tsc`). The web has no container: the
+# host Nginx serves apps/web/dist (`cd apps/web && npx vite build`). Use: docker compose ps | logs -f api | restart api worker.
+name: scmager
+
 services:
   mongodb:
-    image: mongo:8.0.12
+    container_name: sc-mongodb8
+    # 8.0.38 pinned by index digest (CVE fixes after 8.0.12, R-027). Back up before upgrading: see
+    # _bmad-output/implementation-artifacts/mcp-release-runbook.md (1.2: data of the old 6.0 instance moves by dump/restore).
+    image: mongo:8.0.38@sha256:9441accde1ef1963cd2c03f8b375d0e68fd0eec1ee087fb5735a4a688023e4f4
     restart: unless-stopped
-    command: ["mongod", "--replSet", "rs0", "--bind_ip_all"]
+    # The image adds --auth when a root user is set, and mongod refuses --auth with --replSet unless the members
+    # share a keyFile ("security.keyFile is required when authorization is enabled with replica sets").
+    # The key comes from MONGO_REPLICA_KEY (6-1024 base64 characters: openssl rand -base64 756 | tr -d '\n').
+    # Only this service needs it: when empty, this container stops with a clear message; other compose commands still work.
+    entrypoint:
+      - bash
+      - -ec
+      - |
+        if [ -z "$${MONGO_REPLICA_KEY:-}" ]; then
+          echo "MONGO_REPLICA_KEY is required: replica-set keyFile content (openssl rand -base64 756), see mcp-release-runbook.md 1.2" >&2
+          exit 1
+        fi
+        printf '%s' "$$MONGO_REPLICA_KEY" > /tmp/mongo-replica.key
+        chown mongodb:mongodb /tmp/mongo-replica.key
+        chmod 400 /tmp/mongo-replica.key
+        unset MONGO_REPLICA_KEY
+        exec docker-entrypoint.sh "$$@"
+      - mongodb-entrypoint
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--keyFile", "/tmp/mongo-replica.key"]
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?required}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?required}
-    ports: ["9006:27017"]
-    volumes: ["mongodb_data:/data/db"]
+      MONGO_REPLICA_KEY: ${MONGO_REPLICA_KEY:-}
+    # Loopback only (host tools/scripts use 127.0.0.1:9006; remote access goes through an SSH tunnel).
+    ports: ["127.0.0.1:9006:27017"]
+    # Its own volume (review M4): never the 6.0 data of the old `mongodb_data` (scmager_mongodb_data), which mongod 8.0
+    # refuses to open. Data moves only through the runbook (1.2: dump the old instance, restore into this volume).
+    volumes: ["mongodb_data_rs8:/data/db"]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand({ ping: 1 }).ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
 
   mongo-init:
-    image: mongo:8.0.12
+    container_name: sc-mongo-init
+    image: mongo:8.0.38@sha256:9441accde1ef1963cd2c03f8b375d0e68fd0eec1ee087fb5735a4a688023e4f4
     restart: "no"
     environment:
       MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?required}
       MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?required}
-    depends_on: [mongodb]
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    # Bounded wait (60 tries x 2 s): a mongod that never answers fails this job with a message instead of hanging api/worker.
     entrypoint:
       - /bin/sh
       - -ec
       - |
-        until mongosh --host mongodb:27017 -u "$$MONGO_INITDB_ROOT_USERNAME" -p "$$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --quiet --eval 'db.adminCommand({ping:1}).ok' | grep -q 1; do sleep 2; done
+        tries=0
+        until mongosh --host mongodb:27017 -u "$$MONGO_INITDB_ROOT_USERNAME" -p "$$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --quiet --eval 'db.adminCommand({ping:1}).ok' | grep -q 1; do
+          tries=$$((tries + 1))
+          if [ "$$tries" -ge 60 ]; then echo "mongo-init: mongodb:27017 did not answer after 60 tries, see docker compose logs mongodb" >&2; exit 1; fi
+          sleep 2
+        done
         mongosh --host mongodb:27017 -u "$$MONGO_INITDB_ROOT_USERNAME" -p "$$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --quiet --eval 'try { rs.status().ok } catch (e) { rs.initiate({_id:"rs0",members:[{_id:0,host:"mongodb:27017"}]}) }'
 
   api:
-    build: { context: ., dockerfile: Dockerfile }
-    image: ework-api:${IMAGE_TAG:?set an immutable image tag or digest}
+    image: node:20-slim
+    container_name: sc-api
     restart: unless-stopped
-    ports: ["9010:8004"]
+    working_dir: /app/apps/api
+    volumes: [".:/app"]
+    # Loopback only: the host Nginx proxies to 127.0.0.1:9010; a public port would let clients forge X-Forwarded-* (review H2).
+    ports: ["127.0.0.1:9010:8004"]
     env_file: .env
+    # NODE_ENV is deliberately not set: production has always run without it (auth cookie SameSite=Lax, not Secure-only).
+    # Setting NODE_ENV=production changes the auth cookie and the JWT_SECRET length check; decide that separately.
     environment: &runtime-environment
-      NODE_ENV: production
       APP_ROLE: api
       MONGO_URI: ${MONGO_URI:?required}
       JWT_SECRET: ${JWT_SECRET:?required}
       SECRET_PROVIDER: env
       GOVERNANCE_GATE_APPROVED: "false"
-    command: ["node", "apps/api/dist/server.js"]
+      # MCP / OAuth (Story 8.16): placeholders in apps/api/.env.mcp.example. Identical on every instance.
+      # MCP stays off unless MCP_ENABLED=true is set explicitly; empty values mean "unset" to the API.
+      MCP_ENABLED: ${MCP_ENABLED:-false}
+      MCP_WAVE: ${MCP_WAVE:-1}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-}
+      MCP_TOKEN_PEPPER: ${MCP_TOKEN_PEPPER:-}
+      MCP_TOKEN_PEPPER_VERSION: ${MCP_TOKEN_PEPPER_VERSION:-1}
+      MCP_TOKEN_PEPPER_PREVIOUS: ${MCP_TOKEN_PEPPER_PREVIOUS:-}
+      MCP_CURSOR_SECRET: ${MCP_CURSOR_SECRET:-}
+      OAUTH_REDIRECT_ALLOWLIST: ${OAUTH_REDIRECT_ALLOWLIST:-}
+      MCP_ALLOWED_ORIGINS: ${MCP_ALLOWED_ORIGINS:-}
+      MCP_ALLOWED_CIDRS: ${MCP_ALLOWED_CIDRS:-}
+      # loopback,<gateway of the compose network> (host Nginx reaches the container from the bridge gateway).
+      TRUST_PROXY: ${TRUST_PROXY:-}
+      TRUST_PROXY_HOPS: ${TRUST_PROXY_HOPS:-}
+    command: ["sh", "-c", "npm run start"]
     healthcheck:
       test:
         [
@@ -54,23 +118,22 @@ services:
         condition: service_completed_successfully
 
   worker:
-    image: ework-api:${IMAGE_TAG:?set an immutable image tag or digest}
+    image: node:20-slim
+    container_name: sc-worker
     restart: unless-stopped
+    working_dir: /app/apps/api
+    volumes: [".:/app"]
     env_file: .env
     environment:
       <<: *runtime-environment
       APP_ROLE: worker
-    command: ["node", "apps/api/dist/worker.js"]
+    command: ["sh", "-c", "npm run start:worker"]
     depends_on:
       mongo-init:
         condition: service_completed_successfully
 
-  web:
-    build: { context: ., dockerfile: Dockerfile }
-    image: ework-web:${IMAGE_TAG:?set an immutable image tag or digest}
-    restart: unless-stopped
-    ports: ["9011:8005"]
-    command: ["pnpm", "--filter", "web", "start"]
-
 volumes:
-  mongodb_data:
+  mongodb_data_rs8:
+    # Created by ops/mongo_rs8_cutover.py; external so that `docker compose down -v` can never delete the data.
+    name: scmager_mongodb_data_rs8
+    external: true

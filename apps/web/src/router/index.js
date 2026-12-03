@@ -21,6 +21,7 @@ import {
   LateAssignmentsPage,
   StatisticsPage,
   CommuneReportsPage,
+  OAuthConsentPage,
 } from './page-loaders'
 
 const routes = [
@@ -39,6 +40,13 @@ const routes = [
     name: 'ExtensionWebView',
     component: ExtensionWebViewPage,
     meta: { public: true },
+  },
+  {
+    // OAuth consent for Claude (AD-58): standalone page, back here after login.
+    path: '/connect/consent/:requestId',
+    name: 'OAuthConsent',
+    component: OAuthConsentPage,
+    meta: { requiresAuth: true },
   },
   {
     path: '/presentations',
