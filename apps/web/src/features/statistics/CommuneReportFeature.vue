@@ -161,6 +161,17 @@ const filteredReports = computed(() => {
   )
 })
 
+// Ngày tải lên hiển thị (không bịa ngày khi thiếu dữ liệu)
+const formatUploadDate = (report) => {
+  if (!report) return '—'
+  if (report.uploadDate) return report.uploadDate
+  if (report.createdAt) {
+    const d = new Date(report.createdAt)
+    if (!Number.isNaN(d.getTime())) return d.toLocaleDateString('vi-VN')
+  }
+  return '—'
+}
+
 // Mở dialog xem danh sách chỉ tiêu của báo cáo
 const openReportDetail = async (report) => {
   selectedReport.value = report
@@ -244,7 +255,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="w-full min-w-0 space-y-6 max-w-7xl mx-auto font-sans pb-12">
+  <div class="mx-auto flex w-full min-w-0 max-w-7xl flex-col gap-4 font-sans md:h-full lg:gap-5">
     <!-- Toast thông báo kết quả -->
     <transition
       enter-active-class="transform ease-out duration-200 transition"
@@ -256,169 +267,164 @@ onMounted(() => {
     >
       <div
         v-if="toastMessage"
-        class="fixed bottom-5 right-5 z-50 flex items-center gap-2.5 bg-zinc-900 text-white px-4 py-3 rounded-2xl shadow-xl text-xs font-semibold max-w-md"
+        class="fixed bottom-20 md:bottom-5 right-5 z-50 flex items-center gap-2.5 bg-zinc-900 text-white px-4 py-3 rounded-2xl shadow-xl text-xs font-semibold max-w-md"
       >
         <CheckCircle2 :size="16" class="text-emerald-400 shrink-0" />
         <span>{{ toastMessage }}</span>
       </div>
     </transition>
 
-    <!-- HEADER TRANG BÁO CÁO (ĐỒNG BỘ CHUẨN VỚI TRANG ĐIỀU HÀNH) -->
-    <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-zinc-200/80">
-      <div>
-        <div class="flex items-center gap-2.5">
-          <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-zinc-900">
-            Báo cáo Xã Thiện Tân
-          </h1>
-          <span class="text-xs font-bold px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 border border-blue-200/80 whitespace-nowrap shrink-0">
-            Xã Thiện Tân • Năm 2026
-          </span>
-        </div>
-        <p class="text-xs text-zinc-500 mt-1">
-          Lưu trữ, tra cứu các văn bản báo cáo kinh tế - xã hội, công tác Đảng và các số liệu số hóa của xã.
-        </p>
+    <!-- Tiêu đề + tác vụ -->
+    <header class="flex shrink-0 flex-wrap items-end justify-between gap-x-6 gap-y-3">
+      <div class="min-w-0">
+        <p class="text-xs font-medium text-white/75">Kho báo cáo · Năm 2026</p>
+        <h1 class="mt-1 text-2xl font-semibold tracking-tight text-white sm:text-[28px]">Báo cáo xã Thiện Tân</h1>
       </div>
 
-      <!-- Controls bên phải: Làm mới & Tải lên báo cáo -->
-      <div class="flex items-center gap-2.5 shrink-0 self-start md:self-auto">
-        <Button
+      <div class="flex items-center gap-2">
+        <button
           type="button"
-          variant="outline"
-          class="rounded-full text-xs h-8 px-3.5 border-zinc-200 text-zinc-700 hover:bg-zinc-100 font-medium"
+          class="inline-flex h-8 items-center gap-1.5 rounded-full bg-white/20 px-3.5 text-xs font-medium text-white ring-1 ring-inset ring-white/25 backdrop-blur-2xl transition-colors hover:bg-white/30 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
           :disabled="isLoading"
           @click="loadData"
         >
-          <RefreshCw :size="12" :class="isLoading ? 'animate-spin' : ''" class="mr-1.5 text-blue-600" />
+          <RefreshCw :size="13" :class="isLoading ? 'animate-spin' : ''" />
           Làm mới
-        </Button>
-
-        <Button
+        </button>
+        <button
           type="button"
-          class="rounded-full bg-blue-600 hover:bg-blue-700 text-white text-xs h-8 px-4 font-semibold shadow-xs"
+          class="inline-flex h-8 items-center gap-1.5 rounded-full bg-white px-3.5 text-xs font-medium text-zinc-900 transition-colors hover:bg-white/85 cursor-pointer"
           @click="isUploadOpen = true"
         >
-          <UploadCloud :size="13" class="mr-1.5" />
+          <UploadCloud :size="14" />
           Tải lên báo cáo
-        </Button>
+        </button>
       </div>
-    </div>
+    </header>
 
-    <!-- BẢNG LỊCH SỬ BÁO CÁO (PHÍA DƯỚI) -->
-    <div class="rounded-2xl border border-zinc-200/80 bg-white overflow-hidden shadow-xs">
-      <!-- Toolbar của bảng: Tiêu đề danh sách + Ô tìm kiếm -->
-      <div class="p-4 border-b border-zinc-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-zinc-50/50">
-        <div class="flex items-center gap-2">
-          <FileText :size="16" class="text-blue-600 shrink-0" />
-          <h2 class="text-sm font-bold text-zinc-900">Lịch sử văn bản báo cáo đã lưu</h2>
-          <span class="text-xs font-semibold px-2 py-0.5 rounded-full bg-zinc-200/70 text-zinc-700 whitespace-nowrap shrink-0">
-            {{ filteredReports.length }} tài liệu
-          </span>
-        </div>
-
+    <!-- Danh sách báo cáo (kính mờ, cuộn bên trong) -->
+    <section class="flex flex-col overflow-hidden rounded-2xl bg-white/60 ring-1 ring-inset ring-white/50 backdrop-blur-2xl backdrop-saturate-150 md:min-h-0">
+      <div class="flex shrink-0 flex-col gap-3 border-b border-zinc-900/5 px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+        <h2 class="text-sm font-semibold text-zinc-900">
+          Văn bản đã lưu
+          <span class="ml-1.5 font-normal tabular-nums text-zinc-600">{{ filteredReports.length }}</span>
+        </h2>
         <div class="relative w-full sm:w-72">
-          <Search :size="13" class="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
+          <Search :size="14" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
           <Input
             v-model="searchQuery"
-            placeholder="Tìm tên, số hiệu báo cáo..."
-            class="h-8 pl-8 text-xs rounded-full border-zinc-200 bg-white w-full"
+            placeholder="Tìm tên, số hiệu, cơ quan, tệp..."
+            class="h-8 w-full rounded-full border-white/60 bg-white/70 pl-9 text-xs shadow-none"
           />
         </div>
       </div>
 
-      <div class="w-full overflow-x-auto">
-        <Table class="w-full text-xs">
-          <TableHeader class="bg-zinc-50 border-b border-zinc-200 text-zinc-600">
-            <TableRow>
-              <TableHead class="font-bold pl-5 py-3">Tên báo cáo & Văn bản gốc</TableHead>
-              <TableHead class="w-36 font-bold py-3 whitespace-nowrap">Thời gian tải lên</TableHead>
-              <TableHead class="w-28 text-center font-bold py-3 pr-5 whitespace-nowrap">Thao tác</TableHead>
+      <div class="min-h-0 flex-1 overflow-auto">
+        <Table class="w-full text-[13px]">
+          <TableHeader>
+            <TableRow class="border-b border-zinc-900/5 hover:bg-transparent">
+              <TableHead class="h-9 pl-5 text-xs font-medium text-zinc-600">Tên báo cáo</TableHead>
+              <TableHead class="h-9 w-32 whitespace-nowrap text-xs font-medium text-zinc-600">Ngày tải lên</TableHead>
+              <TableHead class="h-9 w-32 pr-5 text-center whitespace-nowrap text-xs font-medium text-zinc-600">Thao tác</TableHead>
             </TableRow>
           </TableHeader>
 
           <TableBody>
+            <!-- Đang tải lần đầu -->
+            <template v-if="isLoading && reports.length === 0">
+              <TableRow v-for="n in 4" :key="`sk-${n}`" class="border-b border-zinc-900/5 hover:bg-transparent">
+                <TableCell class="pl-5 py-3.5">
+                  <div class="h-3.5 w-2/3 animate-pulse rounded bg-zinc-900/10" />
+                  <div class="mt-2 h-3 w-1/3 animate-pulse rounded bg-zinc-900/5" />
+                </TableCell>
+                <TableCell class="py-3.5"><div class="h-3 w-20 animate-pulse rounded bg-zinc-900/10" /></TableCell>
+                <TableCell class="py-3.5 pr-5" />
+              </TableRow>
+            </template>
+
             <TableRow
               v-for="rep in filteredReports"
               :key="rep._id || rep.id"
-              class="hover:bg-zinc-50/60 border-b border-zinc-100 last:border-0 transition-colors"
+              class="border-b border-zinc-900/5 last:border-0 transition-colors hover:bg-white/40"
             >
-              <!-- Cột 1: Tên báo cáo & Tệp đính kèm -->
-              <TableCell class="pl-5 py-3.5">
-                <div class="flex items-start gap-3">
-                  <div class="h-8 w-8 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center shrink-0 mt-0.5 border border-blue-100 shadow-2xs">
-                    <FileText :size="16" />
-                  </div>
-                  <div class="min-w-0 flex-1 space-y-1">
-                    <div class="flex items-center gap-2 flex-wrap">
-                      <span class="font-bold text-zinc-900 leading-snug text-sm line-clamp-2" :title="cleanText(rep.title)">
-                        {{ cleanText(rep.title) }}
-                      </span>
-                      <span v-if="rep.code" class="text-[11px] font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded-full border border-blue-200/80 whitespace-nowrap shrink-0">
-                        {{ cleanText(rep.code) }}
-                      </span>
-                    </div>
-
-                    <div class="flex items-center gap-2 text-xs text-zinc-500 flex-wrap">
-                      <span class="font-medium text-zinc-700 shrink-0">{{ cleanText(rep.agency) || 'Xã Thiện Tân' }}</span>
-                      <span class="text-zinc-300 shrink-0">•</span>
-                      <span class="font-mono text-zinc-600 truncate max-w-[280px] shrink-0" :title="cleanText(rep.fileName)">{{ cleanText(rep.fileName) }}</span>
-                      <span v-if="rep.fileSize" class="text-zinc-400 shrink-0">({{ rep.fileSize }})</span>
-                      <span v-if="rep.extractedCount" class="text-blue-600 font-semibold shrink-0">• {{ rep.extractedCount }} chỉ tiêu</span>
-                    </div>
-                  </div>
+              <TableCell class="pl-5 py-3">
+                <button
+                  type="button"
+                  class="line-clamp-2 text-left font-medium leading-snug text-zinc-900 hover:underline underline-offset-2 cursor-pointer"
+                  :title="cleanText(rep.title)"
+                  @click="openReportDetail(rep)"
+                >
+                  {{ cleanText(rep.title) }}
+                </button>
+                <div class="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 text-xs text-zinc-600">
+                  <span v-if="rep.code" class="shrink-0">{{ cleanText(rep.code) }}</span>
+                  <span v-if="rep.code" class="text-zinc-400">·</span>
+                  <span class="shrink-0">{{ cleanText(rep.agency) || 'Xã Thiện Tân' }}</span>
+                  <span class="text-zinc-400">·</span>
+                  <span class="max-w-[260px] truncate" :title="cleanText(rep.fileName)">{{ cleanText(rep.fileName) }}</span>
+                  <template v-if="rep.extractedCount">
+                    <span class="text-zinc-400">·</span>
+                    <span class="shrink-0">{{ rep.extractedCount }} chỉ tiêu</span>
+                  </template>
                 </div>
               </TableCell>
 
-              <!-- Cột 2: Ngày tải lên -->
-              <TableCell class="py-3.5 whitespace-nowrap text-zinc-500 font-mono text-xs">
-                {{ rep.uploadDate || (rep.createdAt ? new Date(rep.createdAt).toLocaleDateString('vi-VN') : '18/09/2026') }}
+              <TableCell class="py-3 whitespace-nowrap text-xs tabular-nums text-zinc-600">
+                {{ formatUploadDate(rep) }}
               </TableCell>
 
-              <!-- Cột 3: Thao tác -->
-              <TableCell class="py-3.5 pr-5 text-center whitespace-nowrap">
-                <div class="flex items-center justify-center gap-1.5">
+              <TableCell class="py-3 pr-5 text-center whitespace-nowrap">
+                <div class="flex items-center justify-center gap-0.5">
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon"
-                    class="h-7 w-7 rounded-full text-zinc-500 hover:text-blue-600 hover:bg-blue-50 cursor-pointer"
+                    class="h-8 w-8 rounded-full text-zinc-600 hover:bg-white/70 hover:text-zinc-900 cursor-pointer"
                     title="Xem chi tiết các chỉ tiêu trích xuất"
                     @click="openReportDetail(rep)"
                   >
-                    <Eye :size="14" />
+                    <Eye :size="15" />
                   </Button>
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon"
-                    class="h-7 w-7 rounded-full text-zinc-500 hover:text-emerald-600 hover:bg-emerald-50 cursor-pointer"
+                    class="h-8 w-8 rounded-full text-zinc-600 hover:bg-white/70 hover:text-zinc-900 cursor-pointer"
                     title="Tải tệp đính kèm"
                     @click="handleDownload(rep)"
                   >
-                    <Download :size="14" />
+                    <Download :size="15" />
                   </Button>
                   <Button
                     type="button"
                     variant="ghost"
                     size="icon"
-                    class="h-7 w-7 rounded-full text-zinc-500 hover:text-red-600 hover:bg-red-50 cursor-pointer"
+                    class="h-8 w-8 rounded-full text-zinc-600 hover:bg-white/70 hover:text-red-600 cursor-pointer"
                     title="Xóa báo cáo"
                     @click="openDeleteConfirm(rep)"
                   >
-                    <Trash2 :size="14" />
+                    <Trash2 :size="15" />
                   </Button>
                 </div>
               </TableCell>
             </TableRow>
 
-            <TableRow v-if="filteredReports.length === 0">
-              <TableCell colspan="3" class="h-28 text-center text-xs text-zinc-400">
-                Không tìm thấy báo cáo phù hợp với từ khóa tìm kiếm.
+            <!-- Trống -->
+            <TableRow v-if="!isLoading && filteredReports.length === 0" class="hover:bg-transparent">
+              <TableCell colspan="3" class="py-14 text-center text-[13px] text-zinc-600">
+                <template v-if="reports.length > 0">
+                  Không tìm thấy báo cáo phù hợp với “{{ searchQuery.trim() }}”.
+                </template>
+                <template v-else>
+                  Chưa có báo cáo nào.
+                  <button type="button" class="font-medium text-zinc-900 underline underline-offset-2 cursor-pointer" @click="isUploadOpen = true">Tải lên báo cáo</button>
+                </template>
               </TableCell>
             </TableRow>
           </TableBody>
         </Table>
       </div>
-    </div>
+    </section>
 
     <!-- DIALOG XEM DANH SÁCH CHỈ TIÊU CỦA BÁO CÁO (EXECUTIVE MODAL) -->
     <Dialog :open="isDetailOpen" @update:open="(val) => isDetailOpen = val">
@@ -433,8 +439,8 @@ onMounted(() => {
 
               <div class="min-w-0 space-y-1.5">
                 <div class="flex items-center gap-2 flex-wrap">
-                  <span class="text-xs font-bold text-blue-700 bg-blue-100/70 px-2.5 py-0.5 rounded-full border border-blue-200 whitespace-nowrap shrink-0">
-                    {{ cleanText(selectedReport?.code) || '489/BC-UBND' }}
+                  <span v-if="selectedReport?.code" class="text-xs font-bold text-blue-700 bg-blue-100/70 px-2.5 py-0.5 rounded-full border border-blue-200 whitespace-nowrap shrink-0">
+                    {{ cleanText(selectedReport?.code) }}
                   </span>
                   <span class="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-zinc-100 text-zinc-700 border border-zinc-200 whitespace-nowrap shrink-0">
                     Năm {{ selectedReport?.year || 2026 }}
@@ -444,7 +450,7 @@ onMounted(() => {
                     {{ cleanText(selectedReport?.agency) || 'UBND Xã Thiện Tân' }}
                   </span>
                   <span class="text-xs text-zinc-400 font-mono shrink-0">
-                    • {{ selectedReport?.uploadDate || '18/09/2026' }}
+                    • {{ formatUploadDate(selectedReport) }}
                   </span>
                 </div>
 

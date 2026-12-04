@@ -96,6 +96,10 @@ const isFullBleedPage = computed(() => {
   return isKpiActive.value || ['/users', '/organizations', '/my-department', '/connectors', '/ingest-monitor'].some(path => isPathActive(path))
 })
 
+// Riêng 2 trang Điều hành & Báo cáo: nền ảnh mờ phủ cả nav; mọi trang khác (KPI, quản trị...) giữ nền trắng
+const SCENIC_PATHS = ['/dashboard', '/commune-reports']
+const isScenicPage = computed(() => SCENIC_PATHS.some(path => isPathActive(path)))
+
 // Tự động mở dropdown nếu đang ở 1 trang con của KPI
 watch(
   () => route.path,
@@ -162,9 +166,25 @@ onUnmounted(() => {
 
 <template>
   <div class="h-dvh w-dvw flex flex-col md:flex-row overflow-hidden bg-white selection:bg-blue-100 selection:text-blue-900 relative">
-    
+
+    <!-- Nền ảnh mờ cho trang Điều hành / Báo cáo. Đứng đầu DOM, không z-index:
+         nav (z-40) và main (relative) đều vẽ đè lên, các trang khác không bị ảnh hưởng. -->
+    <Transition
+      enter-active-class="transition-opacity duration-300 ease-out"
+      enter-from-class="opacity-0"
+      leave-active-class="transition-opacity duration-150 ease-in"
+      leave-to-class="opacity-0"
+    >
+      <div v-if="isScenicPage" aria-hidden="true" class="pointer-events-none absolute inset-0 overflow-hidden bg-slate-900">
+        <div class="absolute -inset-4 bg-cover bg-center blur-[3px]" style="background-image: url('/background.jpg')" />
+        <div class="absolute inset-0 bg-slate-950/35" />
+        <div class="absolute inset-x-0 top-0 h-48 bg-gradient-to-b from-slate-950/40 to-transparent" />
+      </div>
+    </Transition>
+
     <!-- Sidebar Navigation -->
-    <nav class="shrink-0 h-[60px] md:h-full border-t md:border-t-0 md:border-r border-zinc-200/50 bg-zinc-50/50 flex md:flex-col justify-around md:justify-start items-center md:items-stretch py-2 md:pt-4 md:pb-3 z-40 order-2 md:order-1 transition-all duration-300 ease-in-out px-2 md:px-3"
+    <nav class="shrink-0 h-[60px] md:h-full border-t md:border-t-0 md:border-r flex md:flex-col justify-around md:justify-start items-center md:items-stretch py-2 md:pt-4 md:pb-3 z-40 order-2 md:order-1 transition-all duration-300 ease-in-out px-2 md:px-3"
+         :class="isScenicPage ? 'max-md:w-full! border-white/30 bg-white/60 backdrop-blur-2xl backdrop-saturate-150' : 'border-zinc-200/50 bg-zinc-50/50'"
          :style="{ width: isCollapsed ? '68px' : '260px' }">
          
       <!-- Desktop Brand Area -->
@@ -387,6 +407,8 @@ onUnmounted(() => {
       :class="[
         isFullBleedPage
           ? 'p-0 overflow-hidden bg-white'
+          : isScenicPage
+          ? 'overflow-y-auto md:overflow-hidden bg-transparent p-3 sm:p-5 md:p-6'
           : 'overflow-y-auto bg-white rounded-l-2xl border-l border-zinc-200/40 shadow-[-10px_0_30px_-15px_rgba(0,0,0,0.05)] p-3 sm:p-5 md:p-8'
       ]"
     >

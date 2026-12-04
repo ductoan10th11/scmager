@@ -6,8 +6,6 @@ import {
   Award,
   Sparkles,
   CheckCircle2,
-  Users,
-  Layers,
   RefreshCw,
 } from 'lucide-vue-next'
 import { CommuneStatService } from './services/commune-stat.service'
@@ -175,6 +173,59 @@ const getMetricRate = (code) => {
   return m.completionRate ?? 0
 }
 
+// Số theo định dạng VN (97,8 thay vì 97.8) cho phần trăm/tỷ lệ
+const formatNumber = (val) => (typeof val === 'number' ? val.toLocaleString('vi-VN') : String(val ?? 0))
+const getFormattedMetricRate = (code) => formatNumber(getMetricRate(code))
+
+// Tab lọc khối chuyên ngành
+const FILTER_TABS = [
+  { key: 'ALL', label: 'Tất cả' },
+  { key: 'CHUNG', label: 'Toàn xã' },
+  { key: 'DANG_UY', label: 'Đảng ủy' },
+  { key: 'UBND', label: 'UBND' },
+  { key: 'MTTQ', label: 'MTTQ' },
+]
+
+// Ba trụ cột: Đảng ủy - UBND - MTTQ (mỗi dòng bấm được để xem báo cáo nguồn)
+const pillars = computed(() => [
+  {
+    key: 'DANG_UY',
+    title: 'Đảng ủy',
+    icon: Award,
+    badge: { code: 'TO_CHUC_DANG', text: `${getFormattedMetricValue('TO_CHUC_DANG')} chi bộ`, title: 'Xem báo cáo số liệu Chi bộ' },
+    rows: [
+      { code: 'DANG_VIEN', label: 'Đảng viên', value: `${getFormattedMetricValue('DANG_VIEN')} đồng chí`, title: 'Xem báo cáo Đảng viên' },
+      { code: 'DANG_VIEN_KET_NAP', label: 'Kết nạp mới', value: `${getFormattedMetricValue('DANG_VIEN_KET_NAP')} (${getFormattedMetricRate('DANG_VIEN_KET_NAP')}%)`, title: 'Xem báo cáo Kết nạp Đảng' },
+      { code: 'CHI_BO_HOAN_THANH_TOT', label: 'Chi bộ hoàn thành tốt', value: `${getFormattedMetricValue('CHI_BO_HOAN_THANH_TOT')}%`, title: 'Xem báo cáo Đánh giá Chi bộ' },
+      { code: 'NV_CAP_UY_HOAN_THANH', label: 'Hoàn thành nhiệm vụ cấp ủy', value: `${getFormattedMetricValue('NV_CAP_UY_HOAN_THANH')}%`, title: 'Xem báo cáo Hoàn thành nhiệm vụ cấp ủy' },
+    ],
+  },
+  {
+    key: 'UBND',
+    title: 'UBND',
+    icon: Building2,
+    badge: { code: 'CAN_BO_CC', text: `${getFormattedMetricValue('CAN_BO_CC')} cán bộ`, title: 'Xem báo cáo Đội ngũ cán bộ' },
+    rows: [
+      { code: 'HO_SO_HANH_CHINH', label: 'Hồ sơ TTHC', value: `${getFormattedMetricValue('HO_SO_HANH_CHINH')} hồ sơ`, title: 'Xem báo cáo Tiếp nhận Hồ sơ TTHC' },
+      { code: 'HO_SO_DUNG_HAN', label: 'Giải quyết đúng hạn', value: `${getFormattedMetricValue('HO_SO_DUNG_HAN')}%`, title: 'Xem báo cáo Tỷ lệ giải quyết đúng hạn' },
+      { code: 'THU_NGAN_SACH', label: 'Thu ngân sách', value: `${getFormattedMetricValue('THU_NGAN_SACH')} triệu (${getFormattedMetricRate('THU_NGAN_SACH')}%)`, title: 'Xem báo cáo Thu ngân sách' },
+      { code: 'GIAI_NGAN_VON', label: 'Giải ngân vốn ĐTC', value: `${getFormattedMetricValue('GIAI_NGAN_VON')} triệu (${getFormattedMetricRate('GIAI_NGAN_VON')}%)`, title: 'Xem báo cáo Giải ngân vốn đầu tư công' },
+    ],
+  },
+  {
+    key: 'MTTQ',
+    title: 'MTTQ',
+    icon: Sparkles,
+    badge: { code: 'DOAN_VIEN_HOI_VIEN', text: `${getFormattedMetricValue('DOAN_VIEN_HOI_VIEN')} đoàn viên`, title: 'Xem báo cáo Đoàn viên, hội viên' },
+    rows: [
+      { code: 'PHONG_TRAO_TRIEN_KHAI', label: 'Phong trào, cuộc vận động', value: `${getFormattedMetricValue('PHONG_TRAO_TRIEN_KHAI')} phong trào`, title: 'Xem báo cáo Phong trào NTM' },
+      { code: 'TY_LE_BHYT', label: 'Tỷ lệ tham gia BHYT', value: `${getFormattedMetricValue('TY_LE_BHYT')}%`, title: 'Xem báo cáo Tỷ lệ BHYT' },
+      { code: 'HO_NGHEO_CAN_NGHEO', label: 'Hộ nghèo, cận nghèo', value: `${getFormattedMetricValue('HO_NGHEO_CAN_NGHEO')} hộ`, title: 'Xem báo cáo Hộ nghèo và cận nghèo' },
+      { code: 'PHAN_ANH_KIEN_NGHI', label: 'Xử lý kiến nghị', value: `${getFormattedMetricValue('PHAN_ANH_KIEN_NGHI')} đơn (${getFormattedMetricRate('PHAN_ANH_KIEN_NGHI')}%)`, title: 'Xem báo cáo Xử lý phản ánh, kiến nghị' },
+    ],
+  },
+])
+
 // Danh sách thẻ hiển thị trên Dashboard theo bộ lọc khối (luôn hiển thị đủ và = 0 nếu chưa có số liệu)
 const displayMetrics = computed(() => {
   if (dashboardFilter.value === 'ALL') {
@@ -226,7 +277,8 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="w-full min-w-0 space-y-6 max-w-7xl mx-auto font-sans select-none pb-12">
+  <!-- Desktop: vừa khít 1 màn hình (không cuộn). Mobile: cuộn bình thường. -->
+  <div class="mx-auto flex w-full min-w-0 max-w-7xl flex-col gap-4 font-sans select-none md:h-full lg:gap-5">
     <!-- Toast thông báo kết quả -->
     <transition
       enter-active-class="transform ease-out duration-200 transition"
@@ -238,345 +290,110 @@ onUnmounted(() => {
     >
       <div
         v-if="toastMessage"
-        class="fixed bottom-5 right-5 z-50 flex items-center gap-2.5 bg-zinc-900 text-white px-4 py-3 rounded-2xl shadow-xl text-xs font-semibold max-w-md ml-auto"
+        class="fixed bottom-20 md:bottom-5 right-5 z-50 flex items-center gap-2.5 bg-zinc-900 text-white px-4 py-3 rounded-2xl shadow-xl text-xs font-semibold max-w-md ml-auto"
       >
         <CheckCircle2 :size="16" class="text-emerald-400 shrink-0" />
         <span>{{ toastMessage }}</span>
       </div>
     </transition>
 
-    <!-- 1. EXECUTIVE HERO COMMAND BANNER (VỪA HÀO NHOÁNG VỪA TINH TẾ) -->
-    <div class="relative overflow-hidden rounded-3xl bg-gradient-to-r from-slate-900 via-indigo-950 to-blue-900 text-white p-5 sm:p-7 shadow-xl border border-white/10">
-      <!-- Ánh sáng chìm trang trí nền (Ambient Glow Effect) -->
-      <div class="absolute -right-16 -bottom-16 w-80 h-80 bg-blue-500/15 rounded-full blur-3xl pointer-events-none" />
-      <div class="absolute -left-16 -top-16 w-72 h-72 bg-indigo-500/10 rounded-full blur-3xl pointer-events-none" />
+    <!-- Tiêu đề + đồng hồ -->
+    <header class="flex shrink-0 flex-wrap items-end justify-between gap-x-6 gap-y-3">
+      <div class="min-w-0">
+        <p class="text-xs font-medium text-white/75">Trung tâm điều hành</p>
+        <h1 class="mt-1 text-2xl font-semibold tracking-tight text-white sm:text-[28px]">Ủy ban nhân dân xã Thiện Tân</h1>
+      </div>
+      <div class="text-left sm:text-right">
+        <div class="text-2xl font-semibold leading-none tabular-nums text-white">{{ currentTime || '--:--:--' }}</div>
+        <div class="mt-1.5 text-xs capitalize text-white/75">{{ currentDate }}</div>
+      </div>
+    </header>
 
-      <div class="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <!-- Khối Tiêu đề & Nhận diện Trung tâm IOC -->
-        <div class="space-y-1">
-          <div class="flex items-center gap-2">
-            <span class="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full text-[11px] font-extrabold uppercase tracking-wider bg-white/10 text-cyan-300 border border-white/15 backdrop-blur-xs">
-              <Layers :size="12" class="text-cyan-300" />
-              Trung tâm Điều hành (IOC)
-            </span>
-          </div>
+    <!-- Bộ lọc khối + tác vụ -->
+    <div class="flex shrink-0 flex-wrap items-center justify-between gap-3">
+      <div class="flex max-w-full items-center gap-0.5 overflow-x-auto no-scrollbar rounded-full bg-white/20 p-1 ring-1 ring-inset ring-white/25 backdrop-blur-2xl">
+        <button
+          v-for="tab in FILTER_TABS"
+          :key="tab.key"
+          type="button"
+          class="h-7 shrink-0 whitespace-nowrap rounded-full px-3.5 text-xs font-medium transition-colors cursor-pointer"
+          :class="dashboardFilter === tab.key ? 'bg-white text-zinc-900' : 'text-white hover:bg-white/15'"
+          :aria-pressed="dashboardFilter === tab.key"
+          @click="dashboardFilter = tab.key"
+        >
+          {{ tab.label }}
+        </button>
+      </div>
 
-          <h1 class="text-2xl sm:text-3xl font-black tracking-tight text-white drop-shadow-xs">
-            Ủy Ban Nhân Dân Xã Thiện Tân
-          </h1>
-        </div>
-
-        <!-- Khối Đồng hồ Thời gian thực Kỹ thuật số & Tác vụ -->
-        <div class="shrink-0 flex items-center gap-3">
-          <button
-            type="button"
-            class="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white/10 hover:bg-white/20 border border-white/20 text-cyan-200 transition-all cursor-pointer backdrop-blur-md"
-            :disabled="isLoading || isSyncing"
-            @click="loadData"
-          >
-            <RefreshCw :size="13" :class="{ 'animate-spin': isLoading }" />
-            <span>Làm mới</span>
-          </button>
-
-          <button
-            type="button"
-            class="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/30 text-cyan-200 transition-all cursor-pointer backdrop-blur-md"
-            :disabled="isSyncing"
-            @click="handleSyncEwork"
-          >
-            <RefreshCw :size="13" :class="{ 'animate-spin': isSyncing }" />
-            <span>Đồng bộ eWork</span>
-          </button>
-
-          <div class="px-4 py-2 rounded-2xl bg-white/10 backdrop-blur-md border border-white/15 text-left sm:text-right shadow-inner">
-            <div class="text-xl sm:text-2xl font-mono font-black text-cyan-300 tracking-wider drop-shadow-xs">
-              {{ currentTime || '--:--:--' }}
-            </div>
-            <div class="text-[11px] text-blue-200/80 font-medium capitalize mt-0.5">
-              {{ currentDate }}
-            </div>
-          </div>
-        </div>
+      <div class="flex items-center gap-2">
+        <button
+          type="button"
+          class="inline-flex h-8 items-center gap-1.5 rounded-full bg-white/20 px-3.5 text-xs font-medium text-white ring-1 ring-inset ring-white/25 backdrop-blur-2xl transition-colors hover:bg-white/30 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+          :disabled="isLoading || isSyncing"
+          @click="loadData"
+        >
+          <RefreshCw :size="13" :class="{ 'animate-spin': isLoading }" />
+          Làm mới
+        </button>
+        <button
+          type="button"
+          class="inline-flex h-8 items-center gap-1.5 rounded-full bg-white/20 px-3.5 text-xs font-medium text-white ring-1 ring-inset ring-white/25 backdrop-blur-2xl transition-colors hover:bg-white/30 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+          :disabled="isSyncing"
+          @click="handleSyncEwork"
+        >
+          <RefreshCw :size="13" :class="{ 'animate-spin': isSyncing }" />
+          Đồng bộ eWork
+        </button>
       </div>
     </div>
 
-    <!-- 2. BỘ LỌC PHÂN KHỐI CHUYÊN NGÀNH (PILL TABS) -->
-    <div class="space-y-6">
-      <div class="flex items-center justify-between gap-3 flex-wrap">
-        <div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1">
-          <button
-            type="button"
-            class="px-4 py-1.5 rounded-full text-xs font-bold transition-all shrink-0 cursor-pointer whitespace-nowrap shadow-2xs"
-            :class="dashboardFilter === 'ALL'
-              ? 'bg-zinc-900 text-white ring-2 ring-zinc-900/10'
-              : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200/80'"
-            @click="dashboardFilter = 'ALL'"
-          >
-            Tất cả
-          </button>
+    <!-- Thẻ chỉ tiêu -->
+    <div class="grid shrink-0 grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5" :aria-busy="isLoading">
+      <IocMetricCard
+        v-for="(card, idx) in displayMetrics"
+        :key="card._id || card.id || card.code || idx"
+        :metric="card"
+        :index="idx"
+        @click="handleCardClick"
+      />
+    </div>
 
+    <!-- Đảng ủy - UBND - MTTQ -->
+    <div class="grid grid-cols-1 gap-3 md:min-h-0 md:grid-cols-3 md:grid-rows-1">
+      <section
+        v-for="pillar in pillars"
+        :key="pillar.key"
+        class="flex min-h-0 flex-col rounded-2xl bg-white/60 p-4 ring-1 ring-inset ring-white/50 backdrop-blur-2xl backdrop-saturate-150"
+      >
+        <header class="flex shrink-0 items-center justify-between gap-3">
+          <h3 class="flex items-center gap-2 text-sm font-semibold text-zinc-900">
+            <component :is="pillar.icon" :size="16" class="text-zinc-500" />
+            {{ pillar.title }}
+          </h3>
           <button
             type="button"
-            class="px-4 py-1.5 rounded-full text-xs font-bold transition-all shrink-0 cursor-pointer flex items-center gap-1.5 whitespace-nowrap shadow-2xs"
-            :class="dashboardFilter === 'CHUNG'
-              ? 'bg-blue-600 text-white ring-2 ring-blue-600/20'
-              : 'bg-blue-50 text-blue-700 hover:bg-blue-100/80'"
-            @click="dashboardFilter = 'CHUNG'"
+            class="text-xs tabular-nums text-zinc-600 underline-offset-2 hover:text-zinc-900 hover:underline cursor-pointer"
+            :title="pillar.badge.title"
+            @click="handleMetricClickByCode(pillar.badge.code)"
           >
-            <Building2 :size="13" />
-            <span>Toàn xã</span>
+            {{ pillar.badge.text }}
           </button>
+        </header>
 
+        <div class="mt-2 min-h-0 flex-1 overflow-y-auto no-scrollbar">
           <button
+            v-for="row in pillar.rows"
+            :key="row.code"
             type="button"
-            class="px-4 py-1.5 rounded-full text-xs font-bold transition-all shrink-0 cursor-pointer flex items-center gap-1.5 whitespace-nowrap shadow-2xs"
-            :class="dashboardFilter === 'DANG_UY'
-              ? 'bg-rose-600 text-white ring-2 ring-rose-600/20'
-              : 'bg-rose-50 text-rose-700 hover:bg-rose-100/80'"
-            @click="dashboardFilter = 'DANG_UY'"
+            class="flex w-full items-center justify-between gap-3 border-b border-zinc-900/5 py-2 text-left text-[13px] last:border-0 hover:text-zinc-900 cursor-pointer"
+            :title="row.title"
+            @click="handleMetricClickByCode(row.code)"
           >
-            <Award :size="13" />
-            <span>Đảng ủy</span>
-          </button>
-
-          <button
-            type="button"
-            class="px-4 py-1.5 rounded-full text-xs font-bold transition-all shrink-0 cursor-pointer flex items-center gap-1.5 whitespace-nowrap shadow-2xs"
-            :class="dashboardFilter === 'UBND'
-              ? 'bg-indigo-600 text-white ring-2 ring-indigo-600/20'
-              : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100/80'"
-            @click="dashboardFilter = 'UBND'"
-          >
-            <Users :size="13" />
-            <span>UBND</span>
-          </button>
-
-          <button
-            type="button"
-            class="px-4 py-1.5 rounded-full text-xs font-bold transition-all shrink-0 cursor-pointer flex items-center gap-1.5 whitespace-nowrap shadow-2xs"
-            :class="dashboardFilter === 'MTTQ'
-              ? 'bg-emerald-600 text-white ring-2 ring-emerald-600/20'
-              : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100/80'"
-            @click="dashboardFilter = 'MTTQ'"
-          >
-            <Sparkles :size="13" />
-            <span>MTTQ</span>
+            <span class="min-w-0 truncate text-zinc-700">{{ row.label }}</span>
+            <span class="shrink-0 font-semibold tabular-nums text-zinc-900">{{ row.value }}</span>
           </button>
         </div>
-      </div>
-
-      <!-- 3. LƯỚI CARD CHỈ TIÊU (THEME SÁNG, 5 CỘT CHUẨN, ICON 3D & MICRO-PROGRESS BAR) -->
-      <div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5 lg:gap-4">
-        <IocMetricCard
-          v-for="(card, idx) in displayMetrics"
-          :key="card._id || card.id || idx"
-          :metric="card"
-          :index="idx"
-          @click="handleCardClick"
-        />
-      </div>
-
-      <!-- 4. BA TRỤ CỘT ĐIỀU HÀNH HOÀNH TRÁNG (ĐẢNG BỘ - CHÍNH QUYỀN - MẶT TRẬN) -->
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-4.5 pt-2">
-        <!-- Khối 1: Tóm tắt Khối Đảng ủy (Sắc đỏ cờ Crimson) -->
-        <div class="p-5 rounded-3xl bg-white border border-rose-100/90 shadow-xs hover:shadow-md transition-all duration-200 space-y-4 relative overflow-hidden">
-          <div class="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-rose-500 to-red-600" />
-          
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-2.5">
-              <div class="h-9 w-9 rounded-xl bg-gradient-to-br from-rose-500 to-red-600 text-white flex items-center justify-center shadow-xs">
-                <Award :size="18" />
-              </div>
-              <div>
-                <h3 class="text-xs font-bold text-zinc-900 uppercase tracking-wider">Đảng ủy</h3>
-              </div>
-            </div>
-            <span
-              class="text-[11px] font-bold text-rose-700 bg-rose-50 px-2.5 py-0.5 rounded-full border border-rose-200/80 whitespace-nowrap shrink-0 cursor-pointer hover:bg-rose-100 transition-colors"
-              title="Xem báo cáo số liệu Chi bộ"
-              @click="handleMetricClickByCode('TO_CHUC_DANG')"
-            >
-              {{ getMetricValue('TO_CHUC_DANG') }} Chi bộ
-            </span>
-          </div>
-
-          <div class="space-y-1.5 text-xs">
-            <div
-              class="flex justify-between items-center py-1.5 px-2 rounded-xl border-b border-zinc-100 text-zinc-600 cursor-pointer hover:bg-rose-50/60 transition-colors"
-              title="Xem báo cáo Đảng viên"
-              @click="handleMetricClickByCode('DANG_VIEN')"
-            >
-              <span>Đảng viên:</span>
-              <span class="font-black text-zinc-900 font-mono">{{ getFormattedMetricValue('DANG_VIEN') }} đồng chí</span>
-            </div>
-            <div
-              class="flex justify-between items-center py-1.5 px-2 rounded-xl border-b border-zinc-100 text-zinc-600 cursor-pointer hover:bg-rose-50/60 transition-colors"
-              title="Xem báo cáo Kết nạp Đảng"
-              @click="handleMetricClickByCode('DANG_VIEN_KET_NAP')"
-            >
-              <span>Kết nạp mới:</span>
-              <span class="font-black text-emerald-600 font-mono">{{ getMetricValue('DANG_VIEN_KET_NAP') }} ({{ getMetricRate('DANG_VIEN_KET_NAP') }}%)</span>
-            </div>
-            <div
-              class="space-y-1 py-1.5 px-2 rounded-xl border-b border-zinc-100 cursor-pointer hover:bg-rose-50/60 transition-colors"
-              title="Xem báo cáo Đánh giá Chi bộ"
-              @click="handleMetricClickByCode('CHI_BO_HOAN_THANH_TOT')"
-            >
-              <div class="flex justify-between items-center text-zinc-600">
-                <span>Chi bộ tốt:</span>
-                <span class="font-black text-blue-600 font-mono">{{ getMetricValue('CHI_BO_HOAN_THANH_TOT') }}%</span>
-              </div>
-              <div class="w-full bg-zinc-100 rounded-full h-1.5 overflow-hidden">
-                <div class="h-full rounded-full bg-gradient-to-r from-blue-500 to-indigo-600" :style="{ width: `${Math.min(100, getMetricValue('CHI_BO_HOAN_THANH_TOT'))}%` }" />
-              </div>
-            </div>
-            <div
-              class="space-y-1 py-1.5 px-2 rounded-xl cursor-pointer hover:bg-rose-50/60 transition-colors"
-              title="Xem báo cáo Hoàn thành nhiệm vụ cấp ủy"
-              @click="handleMetricClickByCode('NV_CAP_UY_HOAN_THANH')"
-            >
-              <div class="flex justify-between items-center text-zinc-600">
-                <span>Hoàn thành NV:</span>
-                <span class="font-black text-rose-600 font-mono">{{ getMetricValue('NV_CAP_UY_HOAN_THANH') }}%</span>
-              </div>
-              <div class="w-full bg-zinc-100 rounded-full h-1.5 overflow-hidden">
-                <div class="h-full rounded-full bg-gradient-to-r from-rose-500 to-red-600" :style="{ width: `${Math.min(100, getMetricValue('NV_CAP_UY_HOAN_THANH'))}%` }" />
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Khối 2: Tóm tắt Khối UBND (Sắc xanh Sapphire Government) -->
-        <div class="p-5 rounded-3xl bg-white border border-blue-100/90 shadow-xs hover:shadow-md transition-all duration-200 space-y-4 relative overflow-hidden">
-          <div class="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-blue-500 to-indigo-600" />
-
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-2.5">
-              <div class="h-9 w-9 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 text-white flex items-center justify-center shadow-xs">
-                <Building2 :size="18" />
-              </div>
-              <div>
-                <h3 class="text-xs font-bold text-zinc-900 uppercase tracking-wider">UBND</h3>
-              </div>
-            </div>
-            <span
-              class="text-[11px] font-bold text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded-full border border-blue-200/80 whitespace-nowrap shrink-0 cursor-pointer hover:bg-blue-100 transition-colors"
-              title="Xem báo cáo Đội ngũ cán bộ"
-              @click="handleMetricClickByCode('CAN_BO_CC')"
-            >
-              {{ getMetricValue('CAN_BO_CC') }} Cán bộ
-            </span>
-          </div>
-
-          <div class="space-y-1.5 text-xs">
-            <div
-              class="flex justify-between items-center py-1.5 px-2 rounded-xl border-b border-zinc-100 text-zinc-600 cursor-pointer hover:bg-blue-50/60 transition-colors"
-              title="Xem báo cáo Tiếp nhận Hồ sơ TTHC"
-              @click="handleMetricClickByCode('HO_SO_HANH_CHINH')"
-            >
-              <span>Hồ sơ TTHC:</span>
-              <span class="font-black text-zinc-900 font-mono">{{ getFormattedMetricValue('HO_SO_HANH_CHINH') }} hồ sơ</span>
-            </div>
-            <div
-              class="space-y-1 py-1.5 px-2 rounded-xl border-b border-zinc-100 cursor-pointer hover:bg-blue-50/60 transition-colors"
-              title="Xem báo cáo Tỷ lệ giải quyết đúng hạn"
-              @click="handleMetricClickByCode('HO_SO_DUNG_HAN')"
-            >
-              <div class="flex justify-between items-center text-zinc-600">
-                <span>Đúng hạn:</span>
-                <span class="font-black text-emerald-600 font-mono">{{ getMetricValue('HO_SO_DUNG_HAN') }}%</span>
-              </div>
-              <div class="w-full bg-zinc-100 rounded-full h-1.5 overflow-hidden">
-                <div class="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-500" :style="{ width: `${Math.min(100, getMetricValue('HO_SO_DUNG_HAN'))}%` }" />
-              </div>
-            </div>
-            <div
-              class="space-y-1 py-1.5 px-2 rounded-xl border-b border-zinc-100 cursor-pointer hover:bg-blue-50/60 transition-colors"
-              title="Xem báo cáo Thu ngân sách"
-              @click="handleMetricClickByCode('THU_NGAN_SACH')"
-            >
-              <div class="flex justify-between items-center text-zinc-600">
-                <span>Thu ngân sách:</span>
-                <span class="font-black text-amber-600 font-mono">{{ getFormattedMetricValue('THU_NGAN_SACH') }} triệu ({{ getMetricRate('THU_NGAN_SACH') }}%)</span>
-              </div>
-              <div class="w-full bg-zinc-100 rounded-full h-1.5 overflow-hidden">
-                <div class="h-full rounded-full bg-gradient-to-r from-amber-400 to-amber-600" :style="{ width: `${Math.min(100, getMetricRate('THU_NGAN_SACH'))}%` }" />
-              </div>
-            </div>
-            <div
-              class="flex justify-between items-center py-1.5 px-2 rounded-xl text-zinc-600 cursor-pointer hover:bg-blue-50/60 transition-colors"
-              title="Xem báo cáo Giải ngân vốn đầu tư công"
-              @click="handleMetricClickByCode('GIAI_NGAN_VON')"
-            >
-              <span>Giải ngân ĐTC:</span>
-              <span class="font-black text-blue-600 font-mono">{{ getFormattedMetricValue('GIAI_NGAN_VON') }} triệu ({{ getMetricRate('GIAI_NGAN_VON') }}%)</span>
-            </div>
-          </div>
-        </div>
-
-        <!-- Khối 3: Tóm tắt Khối MTTQ & Đoàn thể (Sắc xanh ngọc Emerald Unity) -->
-        <div class="p-5 rounded-3xl bg-white border border-emerald-100/90 shadow-xs hover:shadow-md transition-all duration-200 space-y-4 relative overflow-hidden">
-          <div class="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-emerald-500 to-teal-600" />
-
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-2.5">
-              <div class="h-9 w-9 rounded-xl bg-gradient-to-br from-emerald-500 to-teal-600 text-white flex items-center justify-center shadow-xs">
-                <Sparkles :size="18" />
-              </div>
-              <div>
-                <h3 class="text-xs font-bold text-zinc-900 uppercase tracking-wider">MTTQ</h3>
-              </div>
-            </div>
-            <span
-              class="text-[11px] font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full border border-emerald-200/80 whitespace-nowrap shrink-0 cursor-pointer hover:bg-emerald-100 transition-colors"
-              title="Xem báo cáo Đoàn viên, hội viên"
-              @click="handleMetricClickByCode('DOAN_VIEN_HOI_VIEN')"
-            >
-              {{ getFormattedMetricValue('DOAN_VIEN_HOI_VIEN') }} Đoàn viên
-            </span>
-          </div>
-
-          <div class="space-y-1.5 text-xs">
-            <div
-              class="flex justify-between items-center py-1.5 px-2 rounded-xl border-b border-zinc-100 text-zinc-600 cursor-pointer hover:bg-emerald-50/60 transition-colors"
-              title="Xem báo cáo Phong trào NTM"
-              @click="handleMetricClickByCode('PHONG_TRAO_TRIEN_KHAI')"
-            >
-              <span>Phong trào NTM:</span>
-              <span class="font-black text-zinc-900 font-mono">{{ getMetricValue('PHONG_TRAO_TRIEN_KHAI') }} phong trào</span>
-            </div>
-            <div
-              class="space-y-1 py-1.5 px-2 rounded-xl border-b border-zinc-100 cursor-pointer hover:bg-emerald-50/60 transition-colors"
-              title="Xem báo cáo Tỷ lệ BHYT"
-              @click="handleMetricClickByCode('TY_LE_BHYT')"
-            >
-              <div class="flex justify-between items-center text-zinc-600">
-                <span>Tỷ lệ BHYT:</span>
-                <span class="font-black text-emerald-600 font-mono">{{ getMetricValue('TY_LE_BHYT') }}%</span>
-              </div>
-              <div class="w-full bg-zinc-100 rounded-full h-1.5 overflow-hidden">
-                <div class="h-full rounded-full bg-gradient-to-r from-emerald-500 to-teal-400" :style="{ width: `${Math.min(100, getMetricValue('TY_LE_BHYT'))}%` }" />
-              </div>
-            </div>
-            <div
-              class="flex justify-between items-center py-1.5 px-2 rounded-xl border-b border-zinc-100 text-zinc-600 cursor-pointer hover:bg-emerald-50/60 transition-colors"
-              title="Xem báo cáo Hộ nghèo và cận nghèo"
-              @click="handleMetricClickByCode('HO_NGHEO_CAN_NGHEO')"
-            >
-              <span>Hộ nghèo:</span>
-              <span class="font-black text-rose-600 font-mono">{{ getMetricValue('HO_NGHEO_CAN_NGHEO') }} hộ</span>
-            </div>
-            <div
-              class="flex justify-between items-center py-1.5 px-2 rounded-xl text-zinc-600 cursor-pointer hover:bg-emerald-50/60 transition-colors"
-              title="Xem báo cáo Xử lý phản ánh, kiến nghị"
-              @click="handleMetricClickByCode('PHAN_ANH_KIEN_NGHI')"
-            >
-              <span>Xử lý kiến nghị:</span>
-              <span class="font-black text-zinc-900 font-mono">{{ getMetricValue('PHAN_ANH_KIEN_NGHI') }} đơn ({{ getMetricRate('PHAN_ANH_KIEN_NGHI') }}%)</span>
-            </div>
-          </div>
-        </div>
-      </div>
+      </section>
     </div>
 
     <!-- Dialog xem báo cáo nguồn khi click vào card chỉ tiêu -->
