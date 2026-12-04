@@ -9,6 +9,7 @@ vi.mock('vue-router', () => ({ useRoute: () => route }))
 
 import AssistantPanel from './AssistantPanel.vue'
 import { resetAssistantState, useAssistant } from './useAssistant'
+import { WINDOW_STORAGE_KEY } from './useAssistantWindow'
 
 const STATUS = { enabled: true, eligible: true, available: true, voice: true, reason: null }
 const CARD = {
@@ -243,7 +244,10 @@ describe('AssistantPanel (Stories 10.2, 10.3, 10.5)', () => {
     await mountPanel()
     byTestId('assistant-history').click()
     await flushPromises()
-    expect(byTestId('assistant-input')).toBeNull()
+    // A dialog over the chat: the chat and its input stay underneath.
+    expect(byTestId('assistant-history-dialog')).not.toBeNull()
+    expect(byTestId('assistant-input')).not.toBeNull()
+    expect(allByTestId('assistant-message')).toHaveLength(0)
     expect(allByTestId('assistant-conversation')).toHaveLength(2)
     expect(byTestId('assistant-conversations').textContent).toContain('Hôm nay')
 
@@ -271,6 +275,163 @@ describe('AssistantPanel (Stories 10.2, 10.3, 10.5)', () => {
     expect(callsTo(fetchMock, 'POST', '/api/assistant/history/clear')).toHaveLength(1)
     expect(byTestId('assistant-conversations')).toBeNull()
     expect(allByTestId('assistant-message')).toHaveLength(0)
+  })
+
+  it('window: opens in the middle of the screen, drags by its header, remembers the spot, stays on screen', async () => {
+    window.localStorage.removeItem(WINDOW_STORAGE_KEY)
+    window.innerWidth = 1200
+    window.innerHeight = 900
+    fetchMock = installFetch(baseRoutes())
+    const assistant = await mountPanel()
+    const panel = () => byTestId('assistant-panel')
+    expect([panel().style.left, panel().style.top, panel().style.width, panel().style.height]).toEqual(['300px', '90px', '600px', '720px'])
+
+    const header = byTestId('assistant-drag-handle')
+    const pointer = (type, x, y, target = header) => target.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0, clientX: x, clientY: y }))
+    pointer('pointerdown', 500, 130)
+    pointer('pointermove', 300, 60)
+    pointer('pointerup', 300, 60)
+    await flushPromises()
+    expect([panel().style.left, panel().style.top]).toEqual(['100px', '20px'])
+    expect(JSON.parse(window.localStorage.getItem(WINDOW_STORAGE_KEY))).toEqual({ x: 100, y: 20, width: 600, height: 720 })
+
+    // Never off screen.
+    pointer('pointerdown', 300, 60)
+    pointer('pointermove', -2000, -2000)
+    pointer('pointerup', -2000, -2000)
+    await flushPromises()
+    expect([panel().style.left, panel().style.top]).toEqual(['12px', '12px'])
+
+    // A header button is a button, not a drag.
+    pointer('pointerdown', 10, 10, byTestId('assistant-history'))
+    pointer('pointermove', 400, 400)
+    await flushPromises()
+    expect(panel().style.left).toBe('12px')
+
+    assistant.closeAssistant()
+    await flushPromises()
+    assistant.openAssistant()
+    await flushPromises()
+    expect([panel().style.left, panel().style.top]).toEqual(['12px', '12px'])
+    window.localStorage.removeItem(WINDOW_STORAGE_KEY)
+  })
+
+  it('window: the left, right and bottom edges and the bottom corners resize it, within min/max and the screen, and it is remembered', async () => {
+    window.localStorage.removeItem(WINDOW_STORAGE_KEY)
+    window.innerWidth = 1200
+    window.innerHeight = 900
+    fetchMock = installFetch(baseRoutes())
+    const assistant = await mountPanel()
+    const panel = () => byTestId('assistant-panel')
+    const box = () => [panel().style.left, panel().style.top, panel().style.width, panel().style.height]
+    const drag = (edge, [x0, y0], [x1, y1]) => {
+      const handle = byTestId(`assistant-resize-${edge}`)
+      handle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: x0, clientY: y0 }))
+      handle.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: x1, clientY: y1 }))
+      handle.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: x1, clientY: y1 }))
+      return flushPromises()
+    }
+    expect(box()).toEqual(['300px', '90px', '600px', '720px'])
+
+    await drag('right', [900, 400], [1000, 400])
+    expect(box()).toEqual(['300px', '90px', '700px', '720px'])
+
+    // The left edge moves the left side; the right side stays.
+    await drag('left', [300, 400], [200, 400])
+    expect(box()).toEqual(['200px', '90px', '800px', '720px'])
+
+    // Never smaller than the minimum.
+    await drag('left', [200, 400], [1100, 400])
+    expect(box()).toEqual(['640px', '90px', '360px', '720px'])
+
+    // Never past the screen (or the maximum).
+    await drag('bottom-right', [1000, 810], [3000, 3000])
+    expect(box()).toEqual(['640px', '90px', '548px', '798px'])
+    // The left edge stops at the maximum width (the right side stays at 1188).
+    await drag('bottom-left', [640, 888], [-3000, 0])
+    expect(box()).toEqual(['228px', '90px', '960px', '420px'])
+
+    expect(JSON.parse(window.localStorage.getItem(WINDOW_STORAGE_KEY))).toEqual({ x: 228, y: 90, width: 960, height: 420 })
+    assistant.closeAssistant()
+    await flushPromises()
+    assistant.openAssistant()
+    await flushPromises()
+    expect(box()).toEqual(['228px', '90px', '960px', '420px'])
+    window.localStorage.removeItem(WINDOW_STORAGE_KEY)
+  })
+
+  it('window: a press anywhere outside shrinks it; presses inside and on the button that opens it do not', async () => {
+    fetchMock = installFetch(baseRoutes())
+    const assistant = await mountPanel()
+    const outside = document.createElement('div')
+    const trigger = document.createElement('button')
+    trigger.setAttribute('data-assistant-trigger', '')
+    document.body.append(outside, trigger)
+    const press = (element) => element.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }))
+
+    press(byTestId('assistant-input'))
+    press(trigger)
+    await flushPromises()
+    expect(assistant.state.open).toBe(true)
+
+    press(outside)
+    await flushPromises()
+    expect(assistant.state.open).toBe(false)
+    outside.remove()
+    trigger.remove()
+  })
+
+  it('window: the button that opens it becomes the window (hidden while open) and comes back on close', async () => {
+    fetchMock = installFetch(baseRoutes())
+    const button = document.createElement('button')
+    button.setAttribute('data-testid', 'assistant-nav-button')
+    button.getBoundingClientRect = () => ({ left: 20, top: 600, width: 200, height: 44, right: 220, bottom: 644 })
+    document.body.append(button)
+    const assistant = useAssistant()
+    await assistant.loadStatus()
+    // The real <Transition>: its hooks hide and show the button.
+    wrapper = mount(AssistantPanel, { attachTo: document.body, global: { stubs: { transition: false } } })
+    assistant.openAssistant({ from: button })
+    await flushPromises()
+    expect(button.style.visibility).toBe('hidden')
+    assistant.closeAssistant()
+    await flushPromises()
+    expect(button.style.visibility).toBe('')
+    button.remove()
+  })
+
+  it('history dialog closes with its X, a press on the backdrop, or Escape (which then leaves the window open)', async () => {
+    fetchMock = installFetch(baseRoutes({
+      'GET /api/assistant/conversations': () => jsonResponse(200, { data: { conversations: [] } }),
+    }))
+    const assistant = await mountPanel()
+    const open = async () => {
+      byTestId('assistant-history').click()
+      await flushPromises()
+      expect(byTestId('assistant-history-dialog')).not.toBeNull()
+    }
+    await open()
+    expect(byTestId('assistant-conversations-empty')).not.toBeNull()
+    byTestId('assistant-history-close').click()
+    await flushPromises()
+    expect(byTestId('assistant-history-dialog')).toBeNull()
+
+    await open()
+    byTestId('assistant-history-dialog').click()
+    await flushPromises()
+    expect(byTestId('assistant-history-dialog')).not.toBeNull()
+    byTestId('assistant-history-backdrop').click()
+    await flushPromises()
+    expect(byTestId('assistant-history-dialog')).toBeNull()
+
+    await open()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(byTestId('assistant-history-dialog')).toBeNull()
+    expect(assistant.state.open).toBe(true)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    await flushPromises()
+    expect(assistant.state.open).toBe(false)
   })
 
   it('mic: press to record, press to stop, the transcript fills the input for review and nothing is sent', async () => {

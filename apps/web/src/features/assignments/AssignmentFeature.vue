@@ -728,9 +728,9 @@ const assistantPageContext = () => {
   if (isApprovalOpen.value && selectedApprovalId.value) params.workDeclarationId = String(selectedApprovalId.value)
   return { route: 'Assignments', params }
 }
-const openAssistant = () => {
+const openAssistant = (event) => {
   isFormOpen.value = false
-  assistant.openAssistant({ page: assistantPageContext() })
+  assistant.openAssistant({ page: assistantPageContext(), from: event?.currentTarget ?? null })
 }
 
 // --- FORM STATE ---
@@ -1392,6 +1392,7 @@ onBeforeUnmount(() => {
             v-if="assistant.available.value"
             variant="outline"
             data-testid="assignment-assistant-button"
+            data-assistant-trigger
             @click="openAssistant"
             class="h-9 rounded-full gap-2 border-indigo-200/60 bg-indigo-50 px-4 text-xs font-bold text-indigo-600 hover:bg-indigo-100 shrink-0"
           >

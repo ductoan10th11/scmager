@@ -80,8 +80,15 @@ const loadHistory = async () => {
   }
 }
 
-const openAssistant = ({ page = null } = {}) => {
+// The button that opened the window: the window grows out of it and shrinks back
+// into it. Kept outside the reactive state (a DOM element).
+let originElement = null
+export const assistantOrigin = () => (originElement?.isConnected ? originElement : null)
+
+/** `from` = the element clicked to open; default the nav button. */
+const openAssistant = ({ page = null, from = null } = {}) => {
   state.pageOverride = page
+  if (!state.open) originElement = from instanceof Element ? from : null
   state.open = true
   if (!state.historyLoaded) void loadHistory()
 }
@@ -258,6 +265,7 @@ const deleteConversation = async (id) => {
 /** Test hook. */
 export const resetAssistantState = () => {
   controller?.abort()
+  originElement = null
   Object.assign(state, {
     status: null, statusPromise: null, open: false, pageOverride: null, messages: [], historyLoaded: false,
     loadingHistory: false, streaming: false, activity: null, error: '', busy: false,

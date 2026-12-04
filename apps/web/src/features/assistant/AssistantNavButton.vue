@@ -18,20 +18,22 @@ watch(() => user.value?.id ?? user.value?._id ?? null, (id, previous) => {
 </script>
 
 <template>
+  <!-- No "open" look: while the window is out the button itself has become it (hidden). -->
   <div v-if="user && user.role?.code !== 'ADMIN' && assistant.available.value" class="w-full">
     <button
       type="button"
       class="relative flex h-11 w-full items-center gap-3 overflow-hidden rounded-full px-3 transition-colors"
       :class="[
         collapsed ? 'md:justify-center' : '',
-        assistant.state.open ? 'bg-indigo-50 text-indigo-700' : 'text-zinc-500 hover:bg-zinc-200/50 hover:text-zinc-900',
+        'text-zinc-500 hover:bg-zinc-200/50 hover:text-zinc-900',
       ]"
       title="Trợ lý eWork"
       aria-label="Trợ lý eWork"
       data-testid="assistant-nav-button"
-      @click="assistant.state.open ? assistant.closeAssistant() : assistant.openAssistant()"
+      data-assistant-trigger
+      @click="assistant.state.open ? assistant.closeAssistant() : assistant.openAssistant({ from: $event.currentTarget })"
     >
-      <Sparkles class="h-5 w-5 shrink-0" :class="assistant.state.open ? 'text-indigo-600' : 'text-indigo-500'" />
+      <Sparkles class="h-5 w-5 shrink-0 text-indigo-500" />
       <span class="whitespace-nowrap text-[10px] font-medium md:text-sm" :class="collapsed ? 'md:hidden' : ''">Trợ lý</span>
     </button>
   </div>
