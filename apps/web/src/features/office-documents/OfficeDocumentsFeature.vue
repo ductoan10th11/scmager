@@ -929,11 +929,14 @@ const mainPersonName = (context) => {
   );
   return main?.fullName || main?.department || "";
 };
-// Same rule as the "Người làm" filter: the main person, unless a leader assigned
-// someone else. The KPI owner only shows when there is no main person.
+// Same rule as the "Người làm" filter, which the list API resolves into
+// tracking.performerName: the main specialist (CVP → chuyên viên), or the
+// specialist a department leader passed it to (CVP → Trưởng phòng → chuyên viên),
+// unless a leader assigned someone else. The fallback serves rows from elsewhere.
 const assigneeLabel = (context) =>
   context?.pageType === "incoming"
-    ? (context?.tracking?.assignee?.source === "MANUAL"
+    ? context?.tracking?.performerName
+      || (context?.tracking?.assignee?.source === "MANUAL"
         ? context.tracking.assignee.fullName
         : mainPersonName(context))
       || context?.tracking?.assignee?.fullName

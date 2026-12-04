@@ -1,0 +1,11 @@
+# Runtime for the sc-api container (docker-compose.yml): node:20-slim plus the
+# Chromium that apps/api's Playwright drives to log in to eOffice again when the
+# stored session expires (langson-auth.service.ts). The browser lives in the
+# image at /ms-playwright, which the API picks up by itself, so recreating the
+# container no longer loses it (that is what stopped the track-log sync on
+# 2026-10-24). Keep PLAYWRIGHT_VERSION equal to apps/api's playwright version.
+FROM node:20-slim
+ARG PLAYWRIGHT_VERSION=1.61.1
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN npx -y playwright@${PLAYWRIGHT_VERSION} install --with-deps --only-shell chromium \
+  && rm -rf /var/lib/apt/lists/* /root/.npm

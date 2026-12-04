@@ -69,7 +69,9 @@ services:
         mongosh --host mongodb:27017 -u "$$MONGO_INITDB_ROOT_USERNAME" -p "$$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --quiet --eval 'try { rs.status().ok } catch (e) { rs.initiate({_id:"rs0",members:[{_id:0,host:"mongodb:27017"}]}) }'
 
   api:
-    image: node:20-slim
+    # node:20-slim plus Playwright's Chromium for the eOffice login (ops/Dockerfile.node-playwright):
+    # docker build -t scmager-runtime:node20-pw1.61.1 -f ops/Dockerfile.node-playwright ops
+    image: scmager-runtime:node20-pw1.61.1
     container_name: sc-api
     restart: unless-stopped
     working_dir: /app/apps/api

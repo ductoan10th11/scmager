@@ -49,9 +49,9 @@ const chief: any = {
 };
 
 const directoryUsers = [
-  { _id: specialist, fullName: "Chuyên viên Một", username: "cv1", department: { _id: departmentB, name: "Phòng B" } },
-  { _id: colleague, fullName: "Chuyên viên Hai", username: "cv2", department: { _id: departmentA, name: "Phòng A" } },
-  { _id: leader, fullName: "Trưởng phòng A", username: "tp", department: { _id: departmentA, name: "Phòng A" } },
+  { _id: specialist, fullName: "Chuyên viên Một", username: "cv1", department: { _id: departmentB, name: "Phòng B" }, role: { code: "SPECIALIST" } },
+  { _id: colleague, fullName: "Chuyên viên Hai", username: "cv2", department: { _id: departmentA, name: "Phòng A" }, role: { code: "SPECIALIST" } },
+  { _id: leader, fullName: "Trưởng phòng A", username: "tp", department: { _id: departmentA, name: "Phòng A" }, role: { code: "DEPARTMENT_LEADER" } },
 ];
 
 const collaboratorRecipients = directoryUsers.map((user) => ({
@@ -648,6 +648,44 @@ test("the person filter follows the main person, not the KPI owner or a collabor
 
   assert.deepEqual(external(await listWith(documents, { userId: mainPerson._id })), ["routed-to-other"]);
   assert.deepEqual(external(await listWith(documents, { userId: other._id })), []);
+});
+
+test("Người làm has two routes: CVP → chuyên viên, and CVP → Trưởng phòng → chuyên viên", async () => {
+  const mainIs = (username: string, fullName: string) => ({ userId: username, department: fullName, fullName: "", role: "main", entityType: "person" });
+  const collaboratorIs = (username: string, fullName: string) => ({ ...mainIs(username, fullName), role: "collaborator" });
+  const specialistOne = directoryUsers[0];
+  const specialistTwo = directoryUsers[1];
+  const departmentLeader = directoryUsers[2];
+  const primaryOf = (userId: string, fullName: string) => ({
+    processing: { primaryAssignee: { userId, fullName, departmentId: null }, assignees: [] },
+  });
+
+  // CVP → chuyên viên: the specialist is eOffice's main person.
+  const direct = routedDocument({}, primaryOf(specialistOne._id, specialistOne.fullName));
+  direct.observation.recipients = [mainIs(specialistOne.username, specialistOne.fullName)];
+  // CVP → Trưởng phòng → chuyên viên: the main person only dispatches (".lsn" as eOffice writes it).
+  const viaLeader = routedDocument({}, primaryOf(specialistTwo._id, specialistTwo.fullName));
+  viaLeader.observation.recipients = [
+    mainIs(`${departmentLeader.username}.lsn`, departmentLeader.fullName),
+    collaboratorIs(specialistOne.username, specialistOne.fullName),
+  ];
+  // The leader dispatched it but no specialist has it yet: it stays with the leader.
+  const notYetPassed = routedDocument({}, { processing: null });
+  notYetPassed.observation.recipients = [mainIs(departmentLeader.username, departmentLeader.fullName)];
+  const documents = [withId(direct, "direct"), withId(viaLeader, "via-leader"), withId(notYetPassed, "not-yet-passed")];
+
+  assert.deepEqual(external(await listWith(documents, { userId: specialistOne._id })), ["direct"]);
+  assert.deepEqual(external(await listWith(documents, { userId: specialistTwo._id })), ["via-leader"]);
+  assert.deepEqual(external(await listWith(documents, { userId: departmentLeader._id })), ["not-yet-passed"]);
+
+  const names = Object.fromEntries(
+    (await listWith(documents, {})).map((row) => [row.externalDocumentId, row.tracking.performerName]),
+  );
+  assert.deepEqual(names, {
+    direct: specialistOne.fullName,
+    "via-leader": specialistTwo.fullName,
+    "not-yet-passed": departmentLeader.fullName,
+  });
 });
 
 test("a leader's explicit assignment replaces the main person in the filter", async () => {

@@ -2,6 +2,34 @@
 
 Ghi lại các thay đổi đáng chú ý của eWork. Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/). Mục mới nhất đặt trên cùng.
 
+## [2026-12-04] Bật lại đồng bộ track log eOffice (chỉ track log)
+
+### Sửa lỗi
+- Đồng bộ track log văn bản đến ngừng từ 2026-10-24: phiên eOffice hết hạn, đăng nhập lại cần Chromium (Playwright) mà container `sc-api` (`node:20-slim`) không có (`Executable doesn't exist at /root/.cache/ms-playwright/...`). Từ đó văn bản cuối tháng 10, toàn bộ tháng 11 và 12 (~1.950) không có track log, nên Người làm/KPI dừng ở Trưởng phòng và thiếu trạng thái hoàn thành.
+- `sc-api` nay chạy image `scmager-runtime:node20-pw1.61.1` (`ops/Dockerfile.node-playwright`): `node:20-slim` + Chromium headless shell 1228 ở `/ms-playwright`, khớp Playwright 1.61.1 của apps/api. Tạo lại container không còn mất trình duyệt. Đổi phiên bản Playwright thì build lại image với `PLAYWRIGHT_VERSION` mới.
+
+### Thay đổi
+- `EXTENSION_STATUS_SYNC_ENABLED=true` (tắt từ 2026-11-12). Nhịp giữ nguyên: 15 văn bản/đợt ~15 phút, nghỉ ~3–6 giây giữa mỗi lần đọc; bù hết mất khoảng 1,5 ngày.
+- Cờ mới `OUTGOING_PRODUCT_SYNC_ENABLED` (đặt `false`): đợt chạy chỉ đồng bộ track log. Phần đồng bộ sản phẩm (tạo/sửa văn bản đi, cập nhật văn bản đến, liên kết kết quả, duyệt điểm) không chạy.
+- Đồng bộ chỉ ghi khối `statusSync` (track log, tình trạng, luồng xử lý) của văn bản đến đã có; không tạo, sửa nội dung hay xóa văn bản. Đọc eOffice bằng lệnh chỉ đọc `getDcmTrackActivitiLog`.
+- Mỗi đợt ghi một dòng `[ingest-cron] sprint {...}` vào log container: `docker logs sc-api | grep ingest-cron`.
+
+### Kiểm tra
+- Trước khi bật: container tạm, không kết nối DB, đăng nhập eOffice và đọc track log 3 văn bản (3117/SCT-ĐCKS có dòng 03/10 09:32 Phạm Văn Tuyển → Hoàng Thị Vân).
+- Đợt đầu: 15/15 đồng bộ, 0 lỗi; ngoài `statusSync` không có bản ghi nào khác bị tạo/sửa.
+- Quay lui: `backups/deploy-tracklog-sync-20261204T025538Z/` (`env`, `docker-compose.yml`, `api-dist.tgz`), rồi `docker compose up -d --no-deps api`.
+
+## [2026-12-04] Văn bản đến: "Người làm" theo chuyên viên ở cả hai đường giao việc
+
+### Sửa lỗi
+- Bộ lọc và cột **Người làm** (page Văn bản, Nhiệm vụ đã bỏ) dừng ở người nhận chính trên eOffice. Với văn bản đi **CVP → Trưởng phòng → chuyên viên**, người nhận chính là Trưởng phòng, nên chuyên viên lọc theo tên mình không thấy văn bản (ví dụ Hoàng Thị Vân, 16–30/09: 0 thay vì 6), dù KPI vẫn tính cho chuyên viên. Lỗi có từ 2026-11-05 (`14ba21f`).
+- Nay có hai đường, đều ra chuyên viên: **CVP → chuyên viên** (người nhận chính là chuyên viên) và **CVP → Trưởng phòng → chuyên viên** (người nhận chính là người chỉ chuyển tiếp: Trưởng phòng, CVP, lãnh đạo, văn thư; khi đó lấy chuyên viên đầu tiên văn bản đến tay, giống KPI). Người cùng nhận không tính; lãnh đạo giao tay vẫn thắng; Trưởng phòng chưa chuyển cho ai thì vẫn là Trưởng phòng.
+- API danh sách trả thêm `tracking.performerName`, web hiển thị cột Người làm từ đó để cột và bộ lọc luôn khớp.
+
+### Lưu ý
+- Khoảng 500 văn bản đến đổi Người làm từ Trưởng phòng sang chuyên viên. Văn bản sau ~25/10 chưa có track log (worker đồng bộ tình trạng đang tắt) nên chưa biết Trưởng phòng chuyển cho ai và vẫn đứng tên Trưởng phòng.
+- Bản `dist` trước deploy: `backups/deploy-nguoi-lam-20261204T023541Z/{api-dist,web-dist}.tgz`.
+
 ## [2026-12-03] Sản phẩm (văn bản đi): bỏ bộ lọc, ghi lại toàn bộ
 
 ### Thay đổi

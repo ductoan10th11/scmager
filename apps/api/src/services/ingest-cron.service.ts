@@ -240,7 +240,10 @@ async function executeSprint(scheduleAfter: boolean): Promise<void> {
       };
     }
     let outgoing: OutgoingProductSyncSummary | undefined;
-    try {
+    // OUTGOING_PRODUCT_SYNC_ENABLED=false keeps the sprint to the incoming status
+    // sync (track logs) alone: the product sync creates and edits outgoing
+    // documents, links results and approves points, none of which may happen then.
+    if (process.env.OUTGOING_PRODUCT_SYNC_ENABLED !== 'false') try {
       outgoing = await syncCurrentYearOutgoingProducts();
       if (outgoing.failed) {
         statusSummary.errors.push(
@@ -264,6 +267,16 @@ async function executeSprint(scheduleAfter: boolean): Promise<void> {
     }
     const summary: IngestSprintSummary = { ...statusSummary, outgoing };
     lastSummary = summary;
+    // The in-memory log is only on the admin screen; this line is for the container log.
+    console.info('[ingest-cron] sprint', JSON.stringify({
+      selected: summary.selected,
+      synced: summary.synced,
+      completed: summary.completed,
+      failed: summary.failed,
+      sessionHealed: summary.sessionHealed,
+      outgoing: outgoing ? { created: outgoing.created, updated: outgoing.updated, failed: outgoing.failed } : 'off',
+      errors: summary.errors.slice(0, 3),
+    }));
     lastFinishedAt = new Date();
     if (summary.errors.length) {
       lastError = summary.errors[0];

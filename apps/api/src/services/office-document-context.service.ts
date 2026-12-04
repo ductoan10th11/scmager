@@ -544,6 +544,24 @@ const normalizedIdentity = (value: unknown) =>
     .trim()
     .toLowerCase();
 
+/**
+ * Usernames of everyone who is not a specialist: office chief, department leader,
+ * commune leader, clerk. As eOffice's main person they only pass the document on
+ * (CVP → Trưởng phòng → chuyên viên), so the specialist it reaches does the work.
+ */
+const loadDispatcherIdentities = async (filter: Record<string, unknown>) => {
+  const users: any[] = await UserModel.find(filter)
+    .select("username role")
+    .populate("role", "code")
+    .lean();
+  return new Set(
+    users
+      .filter((user) => user.role?.code && user.role.code !== "SPECIALIST")
+      .map((user) => normalizedIdentity(user.username))
+      .filter(Boolean),
+  );
+};
+
 type TenantResolution = "SENDER" | "RECIPIENT" | "DRAFTING_USER" | "DEPARTMENT" | "AMBIGUOUS" | "UNRESOLVED";
 
 type TenantMatch = {
@@ -1534,6 +1552,29 @@ export const listOfficeDocumentContexts = async (
   const ownerDirectory = await loadOfficeDocumentOwnerDirectory(
     actor.role.code !== "ADMIN" ? { organization: actor.organization } : {},
   );
+  const dispatcherIdentities = await loadDispatcherIdentities(
+    actor.role.code !== "ADMIN" ? { organization: actor.organization } : {},
+  );
+  /**
+   * The specialists eOffice names as main person of an incoming document, which
+   * is who "Người làm" names. Two routes reach a specialist: CVP → chuyên viên,
+   * where the main person is the specialist, and CVP → Trưởng phòng → chuyên
+   * viên, where the main person is the department leader who only dispatches it;
+   * then this is empty and the KPI owner (the first specialist it reached)
+   * decides. Collaborators never count, and a leader's explicit assignment
+   * replaces the main person.
+   */
+  const mainSpecialistsOf = (context: any): any[] => {
+    if (context.pageType !== "incoming" || isAssignmentManual(context)) return [];
+    const recipients =
+      context.management?.overrides?.recipients ?? context.observation?.recipients ?? [];
+    return recipients.filter(
+      (recipient: any) =>
+        recipient.role === "main"
+        && recipient.entityType === "person"
+        && !dispatcherIdentities.has(normalizedIdentity(recipient.userId)),
+    );
+  };
   const selectedUser =
     userId && isValidObjectId(userId)
       ? await UserModel.findOne({ _id: userId, status: "ACTIVE" })
@@ -1574,15 +1615,9 @@ export const listOfficeDocumentContexts = async (
     const matches = (id: unknown, ...values: unknown[]) =>
       ids.has(String(id ?? "")) ||
       values.some((value) => identities.has(normalizedIdentity(value)));
-    // "Người làm" follows the main person eOffice names. Collaborators are there to
-    // read along and never decide this. A leader's explicit assignment replaces the
-    // main person, and a document with no main person falls back to its owner.
+    // "Người làm": the main specialist, otherwise the owner. See mainSpecialistsOf.
     if (context.pageType === "incoming") {
-      const mainPeople = !byMainPerson || isAssignmentManual(context)
-        ? []
-        : (observed("recipients") ?? []).filter(
-            (recipient: any) => recipient.role === "main" && recipient.entityType === "person",
-          );
+      const mainPeople = byMainPerson ? mainSpecialistsOf(context) : [];
       if (mainPeople.length) {
         return mainPeople.some((recipient: any) =>
           matches(recipient.userId, recipient.userId, recipient.fullName, recipient.department),
@@ -1785,6 +1820,13 @@ export const listOfficeDocumentContexts = async (
     // A confirmed task is no longer measured against its deadline, so it leaves
     // every deadline filter, and the overdue report built on them, in one place.
     if (isOfficeDocumentNotRequired(context)) tracking.deadlineStatus = "NO_DEADLINE";
+    if (context.pageType === "incoming") {
+      // The name the "Người làm" column shows, by the same rule as the filter.
+      const mainSpecialist = mainSpecialistsOf(context)[0];
+      (tracking as any).performerName = mainSpecialist
+        ? mainSpecialist.fullName || mainSpecialist.department || ""
+        : tracking.assignee?.fullName || "";
+    }
     return { ...context, tracking };
   });
   const items = itemsWithTracking.filter((context: any) => {
