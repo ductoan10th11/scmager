@@ -1089,3 +1089,24 @@ test("each transition leaves one audit row and a refused one none (Story 9.1)", 
   ]);
   assert.ok(audits.every((row) => row.entityModel === "IncomingDocument" && String(row.entityId) === documentId));
 });
+
+test("column sort covers every matching row before the page is cut", async () => {
+  const rows = () => [
+    dated("64b000000000000000000041", "A/SORT", "05/07/2026", { overrides: { reworkCount: 1 } }),
+    dated("64b000000000000000000042", "B/SORT", "01/07/2026", { overrides: { reworkCount: 3 } }),
+    dated("64b000000000000000000043", "C/SORT", "", { overrides: { reworkCount: 0 } }),
+    dated("64b000000000000000000044", "D/SORT", "09/07/2026", { overrides: { reworkCount: 2 } }),
+  ];
+  const page = (query: Record<string, unknown>) => withList(rows(), async () =>
+    ((await listOfficeDocumentContexts(chief, { limit: 2, ...query })).data as any[]).map((row) => row.observation.soKyHieu));
+
+  // Ascending: earliest deadline first across both pages; no deadline goes last either way.
+  assert.deepEqual(await page({ sortBy: "dueDate", sortOrder: "asc", page: 1 }), ["B/SORT", "A/SORT"]);
+  assert.deepEqual(await page({ sortBy: "dueDate", sortOrder: "asc", page: 2 }), ["D/SORT", "C/SORT"]);
+  assert.deepEqual(await page({ sortBy: "dueDate", sortOrder: "desc", page: 1 }), ["D/SORT", "A/SORT"]);
+  assert.deepEqual(await page({ sortBy: "dueDate", sortOrder: "desc", page: 2 }), ["B/SORT", "C/SORT"]);
+  assert.deepEqual(await page({ sortBy: "reworkCount", sortOrder: "desc", page: 1 }), ["B/SORT", "D/SORT"]);
+
+  await assert.rejects(page({ sortBy: "subject" }), refusedWith(400));
+  await assert.rejects(page({ sortBy: "dueDate", sortOrder: "up" }), refusedWith(400));
+});

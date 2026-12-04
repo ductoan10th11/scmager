@@ -133,42 +133,12 @@ const toggleSort = (field) => {
     sortField.value = field;
     sortOrder.value = "asc";
   }
+  void fetchContexts(1);
 };
 
-const sortedItems = computed(() => {
-  if (!sortField.value) return items.value;
-  const list = [...items.value];
-  const orderMultiplier = sortOrder.value === "asc" ? 1 : -1;
-
-  return list.sort((a, b) => {
-    if (sortField.value === "dueDate") {
-      const aDate = new Date(tracking(a).dueAt || getValue(a, "dueDate") || 0).getTime();
-      const bDate = new Date(tracking(b).dueAt || getValue(b, "dueDate") || 0).getTime();
-      return (aDate - bDate) * orderMultiplier;
-    }
-    if (sortField.value === "score") {
-      const aScore = Number(tracking(a).rawScore ?? -1);
-      const bScore = Number(tracking(b).rawScore ?? -1);
-      return (aScore - bScore) * orderMultiplier;
-    }
-    if (sortField.value === "reworkCount") {
-      const aRework = Number(getValue(a, "reworkCount") ?? 0);
-      const bRework = Number(getValue(b, "reworkCount") ?? 0);
-      return (aRework - bRework) * orderMultiplier;
-    }
-    if (sortField.value === "priority") {
-      const aP = String(getValue(a, "priority") || "");
-      const bP = String(getValue(b, "priority") || "");
-      return aP.localeCompare(bP, "vi") * orderMultiplier;
-    }
-    if (sortField.value === "observedAt") {
-      const aTime = new Date(a?.observedAt || a?.capturedAt || a?.updatedAt || 0).getTime();
-      const bTime = new Date(b?.observedAt || b?.capturedAt || b?.updatedAt || 0).getTime();
-      return (aTime - bTime) * orderMultiplier;
-    }
-    return 0;
-  });
-});
+// The API sorts every matching row before it cuts the page, so the rows shown are
+// already in order; sorting here would only reorder the current page.
+const sortedItems = computed(() => items.value);
 
 const hasActiveFilters = computed(() => {
   return Boolean(
@@ -717,6 +687,7 @@ const queryString = (page = 1) =>
     ...(filters.dateField ? { dateField: filters.dateField } : {}),
     ...(filters.dateFrom ? { dateFrom: filters.dateFrom } : {}),
     ...(filters.dateTo ? { dateTo: filters.dateTo } : {}),
+    ...(sortField.value ? { sortBy: sortField.value, sortOrder: sortOrder.value } : {}),
   }).toString();
 
 // Set while a document is being opened from a notification. Switching tabs to

@@ -296,6 +296,61 @@ const loadListContexts = (filter: Record<string, unknown>) =>
     },
   ]).allowDiskUse(true);
 
+/** Columns the list can be sorted by (table headers); the default order is newest arrival first. */
+export const LIST_SORT_FIELDS = ["dueDate", "score", "reworkCount", "priority", "observedAt"] as const;
+type ListSortField = (typeof LIST_SORT_FIELDS)[number];
+
+/** The value the table shows: the row's own field, then the manager's override, then what was observed. */
+const listFieldValue = (context: any, field: string) =>
+  context?.[field] ?? context?.management?.overrides?.[field] ?? context?.observation?.[field];
+
+const listTime = (value: unknown) => {
+  if (!value) return null;
+  const time = new Date(value as any).getTime();
+  return Number.isNaN(time) ? null : time;
+};
+
+const listNumber = (value: unknown) => {
+  if (value === null || value === undefined || value === "") return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+};
+
+const listSortValue = (context: any, field: ListSortField): number | string | null => {
+  switch (field) {
+    case "dueDate":
+      return listTime(context.tracking?.dueAt ?? listFieldValue(context, "dueDate"));
+    case "score":
+      return listNumber(context.tracking?.rawScore);
+    case "reworkCount":
+      return listNumber(listFieldValue(context, "reworkCount")) ?? 0;
+    case "priority": {
+      const value = listFieldValue(context, "priority");
+      return value === null || value === undefined || value === "" ? null : String(value);
+    }
+    case "observedAt":
+      return listTime(context.observedAt ?? context.capturedAt ?? context.updatedAt);
+  }
+};
+
+/**
+ * Sorts in place. Rows without a value go last in both directions; ties keep the
+ * default order (newest arrival first), since Array.prototype.sort is stable.
+ */
+const sortListItems = (items: any[], field: ListSortField, direction: 1 | -1) => {
+  const keyed = items.map((item) => ({ item, value: listSortValue(item, field) }));
+  keyed.sort((left, right) => {
+    if (left.value === null || right.value === null) {
+      return left.value === right.value ? 0 : left.value === null ? 1 : -1;
+    }
+    const order = typeof left.value === "string" || typeof right.value === "string"
+      ? String(left.value).localeCompare(String(right.value), "vi")
+      : (left.value as number) - (right.value as number);
+    return order * direction;
+  });
+  keyed.forEach((entry, index) => { items[index] = entry.item; });
+};
+
 const LIST_CACHE_LIMIT = 8;
 const listCache = new Map<string, { token: string; items: any[] }>();
 
@@ -1089,6 +1144,8 @@ export const listOfficeDocumentContexts = async (
     "dateField",
     "dateFrom",
     "dateTo",
+    "sortBy",
+    "sortOrder",
   ];
   for (const [key, value] of Object.entries(query)) {
     if (!allowed.includes(key))
@@ -1170,6 +1227,11 @@ export const listOfficeDocumentContexts = async (
   const minHoldingDays = minHoldingDaysRaw === "" ? null : Number(minHoldingDaysRaw);
   if (minHoldingDays !== null && (!Number.isSafeInteger(minHoldingDays) || minHoldingDays < 0))
     throw badRequest("minHoldingDays must be a non-negative integer.");
+  const sortBy = string(query.sortBy, "sortBy", 30);
+  if (sortBy && !(LIST_SORT_FIELDS as readonly string[]).includes(sortBy))
+    throw badRequest(`sortBy must be one of ${LIST_SORT_FIELDS.join(", ")}.`);
+  const sortOrder = string(query.sortOrder, "sortOrder", 4) || "asc";
+  if (!["asc", "desc"].includes(sortOrder)) throw badRequest("sortOrder must be asc or desc.");
   const dateField = string(query.dateField, "dateField", 30) || "observed";
   if (
     !["observed", "due", "received", "created", "synced", "completed"].includes(
@@ -1781,6 +1843,8 @@ export const listOfficeDocumentContexts = async (
     if (dateTo && (!tracking.date || tracking.date > dateTo)) return false;
     return true;
   });
+  // Sorting by a column covers every row that passed the filters, before the page is cut.
+  if (sortBy) sortListItems(items, sortBy as ListSortField, sortOrder === "desc" ? -1 : 1);
   const total = items.length;
   return {
     data: items.slice(skip, skip + limit).map(listRow),
