@@ -58,6 +58,7 @@ import { notRequiredStatus, useNotRequired } from "./composables/useNotRequired"
 import ManualCompletionDialog from "./components/ManualCompletionDialog.vue";
 import NotRequiredDialog from "./components/NotRequiredDialog.vue";
 import NotRequiredPanel from "./components/NotRequiredPanel.vue";
+import { processingLogFor } from "./processingLog";
 
 const activeTab = ref("incoming");
 const props = defineProps({
@@ -1497,7 +1498,9 @@ const observedFields = computed(() =>
 );
 
 const recipients = computed(() => getValue(selected.value, "recipients") || []);
-const timeline = computed(() => getValue(selected.value, "timeline") || []);
+// The eOffice track log when the document has one, else the extension's snapshot.
+const processingLog = computed(() => processingLogFor(selected.value));
+const timeline = computed(() => processingLog.value.entries);
 const timelineAction = (entry) => {
   const explicitAction = String(entry?.["Thao tác"] || "").trim();
   if (explicitAction) return explicitAction;
@@ -2803,6 +2806,22 @@ onUnmounted(() => {
                       timeline.length
                     }})
                   </h3>
+                  <p
+                    v-if="processingLog.source === 'EOFFICE'"
+                    class="mt-1 text-xs text-zinc-500"
+                  >
+                    Track log eOffice<span v-if="processingLog.syncedAt">,
+                      đồng bộ lúc {{ formatDateTime(processingLog.syncedAt) }}</span>.
+                  </p>
+                  <p
+                    v-else-if="processingLog.source === 'EXTENSION'"
+                    class="mt-1 rounded-md bg-amber-50 px-2 py-1 text-xs text-amber-700"
+                  >
+                    {{ detailLoading ? "Đang tải track log eOffice…" : "Chưa có track log eOffice." }}
+                    Đây là ảnh chụp trang văn bản lúc extension ghi nhận<span
+                      v-if="processingLog.syncedAt"
+                    > ({{ formatDateTime(processingLog.syncedAt) }})</span>, có thể thiếu các bước sau đó.
+                  </p>
                   <ol
                     v-if="timeline.length"
                     class="relative mt-4 ml-2 space-y-5 border-l border-sky-200"

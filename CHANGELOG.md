@@ -2,6 +2,14 @@
 
 Ghi lại các thay đổi đáng chú ý của eWork. Định dạng theo [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/). Mục mới nhất đặt trên cùng.
 
+## [2026-12-04] Nhật ký xử lý hiển thị track log eOffice thật
+
+### Sửa lỗi
+- Phần **Nhật ký xử lý** trong chi tiết văn bản (page Văn bản, Nhiệm vụ đã bỏ) hiển thị `observation.timeline`: ảnh chụp trang văn bản lúc extension ghi nhận, không cập nhật sau đó. Văn bản ghi nhận khi còn ở Trưởng phòng vì thế không thấy bước Trưởng phòng → chuyên viên (ví dụ 3117/SCT-ĐCKS thiếu dòng 03/10 09:32 Phạm Văn Tuyển → Hoàng Thị Vân).
+- Nay hiển thị track log eOffice (`statusSync.trackLogs`) theo thứ tự bước: người gửi, người nhận, thao tác, ý kiến, thời điểm nhận/xử lý/hoàn tất, mã nhật ký, kèm giờ đồng bộ. Danh sách người nhận dài được rút gọn ("… và N người khác").
+- Văn bản chưa có track log vẫn hiện ảnh chụp của extension, kèm cảnh báo "Chưa có track log eOffice … có thể thiếu các bước sau đó".
+- Code: `apps/web/src/features/office-documents/processingLog.js` (+ test).
+
 ## [2026-12-04] Bật lại đồng bộ track log eOffice (chỉ track log)
 
 ### Sửa lỗi
