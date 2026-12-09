@@ -8,11 +8,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
 import { useAuth } from '@/features/auth/composables/useAuth'
+import { worksAsSpecialist } from '@/lib/roles'
 
 const API = '/api'
 const { user } = useAuth()
 const roleCode = computed(() => user.value?.role?.code)
-const canViewMy = computed(() => roleCode.value === 'SPECIALIST')
+// A supervisor keeps its own timesheet like the specialist it is (I3).
+const canViewMy = computed(() => worksAsSpecialist(roleCode.value))
 const canViewDept = computed(() => roleCode.value === 'DEPARTMENT_LEADER')
 
 // ── State ─────────────────────────────────────────────────────────────────────

@@ -18,12 +18,14 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { useAuth } from '@/features/auth/composables/useAuth'
 import { useRoute, useRouter } from 'vue-router'
 import { http } from '@/shared/api/http'
+import { authorityLevel, hasOfficeChiefPowers } from '@/lib/roles'
 
 const resources = ref([])
 const { user: currentUser } = useAuth()
 const pendingApprovals = ref([])
 const pendingApprovalCount = ref(0)
-const canApprove = computed(() => Number(currentUser.value?.role?.level) <= 3 && currentUser.value?.role?.code !== 'SPECIALIST')
+// A supervisor approves others' work as an office chief would (I2).
+const canApprove = computed(() => authorityLevel(currentUser.value?.role) <= 3 && currentUser.value?.role?.code !== 'SPECIALIST')
 const route = useRoute()
 const router = useRouter()
 const timelineDate = ref(new Date())
@@ -206,12 +208,8 @@ onMounted(async () => {
     }
     formTitle.value = `Xử lý nhiệm vụ ${observed.soKyHieu || 'đến'}`
     formDesc.value = observed.subject || ''
-    formPoint.value = String(
-      document.management?.manualScore
-        ?? document.management?.businessCompletion?.point
-        ?? observed.point
-        ?? 0,
-    )
+    // A task carries no point (A6): work declared against it is scored on its own.
+    formPoint.value = '0'
     formSourceDocument.value = document._id
     // The task's owner, which the API checks the declaration against; its
     // assignment is often just the leader who routed it.
@@ -757,7 +755,7 @@ function canCreateForAssignee(assignee) {
   const isSystemAdmin = actor.isSystemAdmin || actorRoleCode === 'ADMIN' || actorLevel === 0
 
   // Quản trị viên hệ thống và lãnh đạo cơ quan (Chánh văn phòng, Lãnh đạo xã) được giao việc cho mọi cán bộ
-  if (isSystemAdmin || ['OFFICE_CHIEF', 'COMMUNE_LEADER'].includes(actorRoleCode) || actorLevel <= 1) {
+  if (isSystemAdmin || hasOfficeChiefPowers(actorRoleCode) || actorRoleCode === 'COMMUNE_LEADER' || actorLevel <= 1) {
     return true
   }
 

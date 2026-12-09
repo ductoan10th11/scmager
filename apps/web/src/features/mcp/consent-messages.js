@@ -68,12 +68,13 @@ export const describeConsentError = (error) => {
 
 const ROLE_LABELS = {
   OFFICE_CHIEF: 'Chánh văn phòng',
+  SUPERVISOR: 'Chuyên viên giám sát',
   COMMUNE_LEADER: 'Lãnh đạo xã',
   DEPARTMENT_LEADER: 'Trưởng phòng',
   SPECIALIST: 'Chuyên viên',
 }
 
-const LEADER_ROLES = new Set(['OFFICE_CHIEF', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER'])
+const LEADER_ROLES = new Set(['OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER'])
 
 /** What Claude may do for this user: always bounded by the current role. */
 export const capabilitySummary = (role) => {

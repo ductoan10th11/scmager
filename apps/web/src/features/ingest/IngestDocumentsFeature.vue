@@ -187,7 +187,7 @@ const trackLogText = computed(() => {
 
 const canMarkProcessed = computed(() => {
   if (!selected.value || ['COMPLETED', 'MANUALLY_PROCESSED'].includes(selected.value.processing?.status)) return false
-  if (['ADMIN', 'OFFICE_CHIEF', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER'].includes(user.value?.role?.code)) return true
+  if (['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER'].includes(user.value?.role?.code)) return true
   return selected.value.processing?.assignees?.some((assignee) => String(assignee.userId) === String(user.value?._id))
 })
 

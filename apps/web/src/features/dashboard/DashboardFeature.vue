@@ -79,6 +79,7 @@ const roleCode = computed(() => user.value?.role?.code ?? summary.value.role)
 const roleTitle = computed(() => ({
   ADMIN: 'Điều hành toàn hệ thống',
   OFFICE_CHIEF: 'Điều hành văn thư',
+  SUPERVISOR: 'Giám sát văn thư',
   COMMUNE_LEADER: 'Tổng quan cơ quan',
   DEPARTMENT_LEADER: 'Điều hành phòng ban',
   SPECIALIST: 'Công việc của tôi',

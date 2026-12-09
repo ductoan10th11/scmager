@@ -27,7 +27,14 @@ app.use("/api/oauth", createOAuthRouter());
 app.use("/api/mcp", createMcpRouter());
 
 app.use(cors());
-app.use(express.json({ limit: "50mb" }));
+app.use(express.json({
+  limit: "50mb",
+  // The extension signs the exact bytes it sends; keep them for the signature check.
+  verify: (req, _res, buf) => {
+    // nginx may strip the /api prefix, so match both mounts.
+    if (/^\/(api\/)?extension\//.test(req.url ?? "")) (req as any).rawBody = buf;
+  },
+}));
 app.use(express.urlencoded({ limit: "50mb", extended: true }));
 app.use((req, res, next) => {
   res.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");

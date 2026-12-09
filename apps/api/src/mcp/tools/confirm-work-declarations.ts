@@ -42,7 +42,7 @@ import { getWorkDeclarationTool, projectWorkDeclarationDetail } from './work-dec
  * controller calls, with the stored arguments and the stored revision.
  */
 
-export const LEADER_ROLES = ['OFFICE_CHIEF', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER'] as const;
+export const LEADER_ROLES = ['OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER'] as const;
 export const MAX_ASSIGN_RECIPIENTS = 10;
 
 const CONFIRM_ANNOTATIONS = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false } as const;

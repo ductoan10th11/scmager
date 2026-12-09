@@ -38,8 +38,10 @@ export type OfficeDocumentOwnerDirectory = ReadonlyMap<string, OfficeDocumentOwn
 export type OfficeDocumentCompletionSource = { source?: string | null };
 
 export const officeDocumentCompletionSource = (context: any): string | null => {
-  if (context?.statusSync?.completed === true) return "EOFFICE";
   const business = context?.management?.businessCompletion;
+  // The clerk's publication outranks what the track log implies (decision F2).
+  if (business?.completed === true && business.evidenceType === "PUBLICATION") return "PUBLICATION";
+  if (context?.statusSync?.completed === true) return "EOFFICE";
   return business?.completed === true ? business.evidenceType : null;
 };
 

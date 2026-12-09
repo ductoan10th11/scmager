@@ -22,12 +22,14 @@ import { SAMPLE_READINESS, SAMPLE_TOOLS } from './helpers/mcp-write-samples';
 // (AD-56) and tool errors (AD-50).
 
 /** Approved `tools/list` per role for wave 1 so far; a new tool turns this red until reviewed (8.BL-INT-001). */
+/** A supervisor keeps a specialist's own tools (I3) and has the leader tools (I2). */
+const ownsSpecialistTools = (code: string) => code === 'SPECIALIST' || code === 'SUPERVISOR';
 const toolsFor = (code: string) => [
   'whoami', 'search_documents', 'get_document', 'list_work_declarations', 'get_work_declaration', 'list_assignment_participants',
   // Story 8.10; role-gated tools appear only for roles whose service allows them.
   'get_dashboard_summary', 'get_workload', 'get_deadlines',
   ...(code === 'SPECIALIST' ? [] : ['get_overdue_report', 'get_late_assignments']),
-  ...(code === 'SPECIALIST' ? ['get_my_timesheet'] : []),
+  ...(ownsSpecialistTools(code) ? ['get_my_timesheet'] : []),
   ...(code === 'DEPARTMENT_LEADER' ? ['get_department_timesheets'] : []),
   'list_notifications', 'get_unread_count', 'list_result_links', 'resolve_result_link', 'get_kpi_overview',
   ...(code === 'SPECIALIST' ? [] : ['list_leadership_assessments']),
@@ -48,19 +50,20 @@ const APPROVED_TOOLS_WAVE_1 = toolsFor('SPECIALIST');
 /** Approved wave-2 additions per role (Epic 9): `tools/list` at MCP_WAVE=2 is the wave-1 list plus these (order-free). */
 const wave2ToolsFor = (code: string): string[] => [
   // Story 9.6: leadership assessment for raters (confirm_action is already listed for them).
-  ...(['OFFICE_CHIEF', 'COMMUNE_LEADER'].includes(code) ? ['upsert_leadership_assessment'] : []),
+  ...(['OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER'].includes(code) ? ['upsert_leadership_assessment'] : []),
   // Story 9.2: update_task for every role (a specialist edits their own product; confirm_action comes with it),
   // manual completion for leaders.
   'update_task', 'confirm_action',
   ...(code === 'SPECIALIST' ? [] : ['complete_task_manually', 'undo_manual_completion']),
   // Story 9.3: complaint / not-required requests (direct, own task), decisions for leaders.
   'request_complaint', 'cancel_complaint', 'cancel_not_required',
-  ...(code === 'SPECIALIST' ? ['request_not_required'] : ['decide_complaint', 'decide_not_required', 'discard_task', 'restore_task']),
+  ...(ownsSpecialistTools(code) ? ['request_not_required'] : []),
+  ...(code === 'SPECIALIST' ? [] : ['decide_complaint', 'decide_not_required', 'discard_task', 'restore_task']),
   // Story 9.4: create_result_link for every role (own product), decisions for leaders.
   'create_result_link',
   ...(code === 'SPECIALIST' ? [] : ['approve_result_link', 'return_result_link', 'forward_result_link']),
   // Story 9.5: own timesheet for specialists (the only role the service lets keep one), review for department leaders.
-  ...(code === 'SPECIALIST' ? ['upsert_my_timesheet', 'add_my_timesheet_entry', 'submit_my_timesheet'] : []),
+  ...(ownsSpecialistTools(code) ? ['upsert_my_timesheet', 'add_my_timesheet_entry', 'submit_my_timesheet'] : []),
   ...(code === 'DEPARTMENT_LEADER' ? ['review_timesheet'] : []),
 ];
 const APPROVED_WAVE_2_TOOLS = new Set(['OFFICE_CHIEF', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'].flatMap(wave2ToolsFor).filter((name) => name !== 'confirm_action'));

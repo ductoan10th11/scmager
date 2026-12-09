@@ -853,6 +853,8 @@ onMounted(fetchPageData)
                     <SelectItem value="COMMUNE_LEADER">Lãnh đạo xã</SelectItem>
                     <SelectItem value="DEPARTMENT_LEADER">Trưởng phòng</SelectItem>
                     <SelectItem value="SPECIALIST">Chuyên viên</SelectItem>
+                    <!-- I4: only ADMIN gives the supervisor role. -->
+                    <SelectItem v-if="currentUser?.role?.code === 'ADMIN' || userFormData.roleCode === 'SUPERVISOR'" value="SUPERVISOR" :disabled="currentUser?.role?.code !== 'ADMIN'">Chuyên viên giám sát</SelectItem>
                   </SelectGroup>
                 </SelectContent>
               </Select>

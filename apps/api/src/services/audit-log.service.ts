@@ -3,6 +3,7 @@ import { auditLogRepository } from '../repositories/audit-log.repository';
 import { OfficeDocumentContextModel, TaskModel, WorkDeclarationModel } from '../models';
 import { AuthUser } from '../types/auth';
 import { badRequest, forbidden } from '../utils/http-error';
+import { authorityLevel } from '../utils/roles';
 
 const idOf = (value: any) => String(value?._id ?? value ?? '');
 const isAdmin = (actor: AuthUser) => actor.role.code === 'ADMIN';
@@ -72,11 +73,11 @@ const ensureEntityAccess = async (actor: AuthUser, entityModel: string, entityId
     }
     if (idOf((declaration as any).createdBy) === actor.id || idOf((declaration as any).approval?.currentApprover) === actor.id) return;
     if (isDeptLeader(actor) && idOf((declaration as any).department) === actor.department) return;
-    if (!isAdmin(actor) && actor.role.level > 2) throw forbidden('Access denied.');
+    if (!isAdmin(actor) && authorityLevel(actor.role) > 2) throw forbidden('Access denied.');
     return;
   }
 
-  if (!isAdmin(actor) && actor.role.level > 2) throw forbidden('Access denied.');
+  if (!isAdmin(actor) && authorityLevel(actor.role) > 2) throw forbidden('Access denied.');
 };
 
 const scopedBaseFilter = async (actor: AuthUser) => {

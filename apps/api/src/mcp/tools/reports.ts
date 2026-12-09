@@ -16,7 +16,7 @@ import { DAY_INPUT, READ_ANNOTATIONS, idInput, iso, num, sourceLimitShape } from
  * returned whole on every page. Specialists get the service's 403.
  */
 
-const REPORT_ROLES = ['ADMIN', 'OFFICE_CHIEF', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER'] as const;
+const REPORT_ROLES = ['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER'] as const;
 
 /** `fetchOverdueOfficeDocumentRows` reads at most this many documents (`meta.truncated`). */
 export const OVERDUE_REPORT_LIMIT = 5_000;

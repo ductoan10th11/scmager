@@ -45,6 +45,10 @@ const observationSchema = new Schema(
     senderDepartment: { type: String, trim: true, default: "" },
     sender: { type: senderSchema, default: () => ({}) },
     relatedIncomingSoKyHieu: { type: String, trim: true, default: "" },
+    relatedIncomingDocumentId: { type: String, trim: true, default: "" },
+    publishedDate: { type: String, trim: true, default: "" },
+    documentCategory: { type: String, trim: true, default: "" },
+    signer: { type: String, trim: true, default: "" },
     comment: { type: String, trim: true, default: "" },
     point: { type: Number, default: null },
     reworkCount: { type: Number, min: 0, default: 0 },
@@ -123,7 +127,8 @@ const businessCompletionSchema = new Schema(
     evidenceType: {
       type: String,
       // MANUAL: a leader confirmed it with no evidence record, so evidenceId stays null.
-      enum: ["DOCUMENT_RESULT", "WORK_DECLARATION", "MANUAL"],
+      // PUBLICATION: the clerk published an outgoing document answering it; evidenceId is that document.
+      enum: ["DOCUMENT_RESULT", "WORK_DECLARATION", "MANUAL", "PUBLICATION"],
       default: null,
     },
     evidenceId: { type: Schema.Types.ObjectId, default: null },
@@ -133,6 +138,18 @@ const businessCompletionSchema = new Schema(
     approvedAt: { type: Date, default: null },
     point: { type: Number, min: 0, default: null },
     reworkCount: { type: Number, min: 0, default: 0 },
+  },
+  { _id: false },
+);
+
+// "Văn thư ban hành": the clerk published this outgoing document in eOffice.
+const publicationSchema = new Schema(
+  {
+    published: { type: Boolean, default: false },
+    publishedDate: { type: String, trim: true, default: "" },
+    publishedAt: { type: Date, default: null },
+    clerk: { type: senderSchema, default: () => ({}) },
+    receivedAt: { type: Date, default: null },
   },
   { _id: false },
 );
@@ -170,9 +187,13 @@ const productReconciliationSchema = new Schema(
     },
     scoreSource: {
       type: String,
-      enum: ["NONE", "EOFFICE", "MANUAL", "SOURCE_TASK"],
+      // AUTO_TYPE: scored from the organization's table by documentForm (step 3).
+      enum: ["NONE", "EOFFICE", "MANUAL", "SOURCE_TASK", "AUTO_TYPE"],
       default: "NONE",
     },
+    // For AUTO_TYPE: where the type came from and which table entry matched.
+    scoreBasis: { type: String, enum: ["", "DOCUMENT_FORM", "SUBJECT", "NONE"], default: "" },
+    scoreForm: { type: String, trim: true, default: "" },
     proposedPoint: { type: Number, min: 0, max: 1_000_000, default: null },
     sourcePointTrackLogId: { type: String, trim: true, default: "" },
     sourceFingerprint: { type: String, trim: true, default: "" },
@@ -301,6 +322,7 @@ const managementSchema = new Schema(
       type: productReconciliationSchema,
       default: () => ({}),
     },
+    publication: { type: publicationSchema, default: () => ({}) },
     manualScore: { type: Number, min: 0, max: 1_000_000, default: null },
     // Who last changed the score by hand. A PL4 import must not overwrite it, and
     // the value alone cannot say so: scores are written through to kpiImport.point.
@@ -358,6 +380,8 @@ officeDocumentContextSchema.index(
   { sourceHost: 1, pageType: 1, externalDocumentId: 1 },
   { unique: true },
 );
+officeDocumentContextSchema.index({ pageType: 1, externalDocumentId: 1 });
+officeDocumentContextSchema.index({ pageType: 1, "observation.relatedIncomingDocumentId": 1 });
 officeDocumentContextSchema.index({ pageType: 1, updatedAt: -1 });
 officeDocumentContextSchema.index({ organizationId: 1, pageType: 1, updatedAt: -1 });
 officeDocumentContextSchema.index({ pageType: 1, observedAt: -1, _id: -1 });

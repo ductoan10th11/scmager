@@ -31,7 +31,7 @@ const storage = multer.diskStorage({
 
 const fileFilter: multer.Options['fileFilter'] = (req, file, cb) => {
   const roleCode = (req as any).currentUser?.role?.code;
-  if (!['ADMIN', 'OFFICE_CHIEF'].includes(roleCode)) {
+  if (!['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR'].includes(roleCode)) {
     cb(new HttpError(403, 'Only ADMIN or OFFICE_CHIEF can upload document attachments.'));
     return;
   }

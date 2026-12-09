@@ -30,7 +30,7 @@ import { assertNotTruncatedCopy } from './write-work-declarations';
  * No PL4 import/export tool exists (file operations stay on eWork).
  */
 
-export const LEADERSHIP_RATER_ROLES = ['OFFICE_CHIEF', 'COMMUNE_LEADER'] as const;
+export const LEADERSHIP_RATER_ROLES = ['OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER'] as const;
 export const LEADERSHIP_ASSESSMENT_SERVICE = 'leadershipAssessmentService.upsert';
 
 const CONFIRM_ANNOTATIONS = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false } as const;

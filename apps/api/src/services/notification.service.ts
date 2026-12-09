@@ -73,7 +73,7 @@ const reconcileWorkDeclarationNotifications = async (recipient: string) => {
     if (!recipientUser || String(recipientUser.organization ?? '') !== String(declaration.organization ?? '')) {
       return true;
     }
-    if (['OFFICE_CHIEF', 'COMMUNE_LEADER'].includes(recipientUser.role?.code)) {
+    if (['OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER'].includes(recipientUser.role?.code)) {
       return false;
     }
     return recipientUser.role?.code !== 'DEPARTMENT_LEADER'

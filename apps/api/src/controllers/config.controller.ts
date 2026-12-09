@@ -1,7 +1,16 @@
 import type { NextFunction, Request, Response } from 'express';
 import { getConfig, getExtensionVersion, getExtensionVersionForAdmin, setConfig, setExtensionVersion } from '../services/config.service';
+import { getDocumentFormScores, setDocumentFormScores } from '../services/document-form-score.service';
 
 const actor = (req: Request) => (req as any).currentUser;
+
+export const getDocumentFormScoreTable = async (req: Request, res: Response, next: NextFunction) => {
+  try { res.json(await getDocumentFormScores(actor(req), req.query.organizationId)); } catch (error) { next(error); }
+};
+
+export const updateDocumentFormScoreTable = async (req: Request, res: Response, next: NextFunction) => {
+  try { res.json(await setDocumentFormScores(actor(req), req.body)); } catch (error) { next(error); }
+};
 
 export const publicExtensionVersion = async (_req: Request, res: Response, next: NextFunction) => {
   try { res.json(await getExtensionVersion()); } catch (error) { next(error); }

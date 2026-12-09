@@ -7,6 +7,7 @@ import RoleModel from "../models/role.model";
 import { effectiveOfficeDocumentCompletion } from "./office-document-completion.service";
 import { parseOfficeDate } from "./office-document-projection.service";
 import { isOfficeDocumentNotRequired } from "./office-document-not-required-state.service";
+import { worksAsSpecialist } from "../utils/roles";
 
 export type LateAssignmentRow = {
   id: string;
@@ -220,12 +221,12 @@ const collectLateAssignments = async (
     const currentAssigneeRole = resolveRole(currentAssignee);
     const primaryAssigneeRole = resolveRole(primaryAssignee);
     const assignedUserRole = assignment.userId ? (userMap.get(String(assignment.userId))?.role as any)?.code : null;
-    const hasSpecialistInAssignees = assignees.some((p: any) => resolveRole(p) === "SPECIALIST");
+    const hasSpecialistInAssignees = assignees.some((p: any) => worksAsSpecialist(resolveRole(p)));
 
     const hasReachedSpecialist =
-      currentAssigneeRole === "SPECIALIST" ||
-      primaryAssigneeRole === "SPECIALIST" ||
-      assignedUserRole === "SPECIALIST" ||
+      worksAsSpecialist(currentAssigneeRole) ||
+      worksAsSpecialist(primaryAssigneeRole) ||
+      worksAsSpecialist(assignedUserRole) ||
       hasSpecialistInAssignees;
 
     if (hasReachedSpecialist) {

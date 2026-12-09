@@ -81,9 +81,10 @@ const withOptional = (body: Record<string, unknown>) =>
 
 export const requestComplaintTool = defineDirectTool({
   name: 'request_complaint',
-  title: 'Khiếu nại điểm nhiệm vụ của tôi',
+  title: 'Khiếu nại điểm sản phẩm của tôi',
   description:
-    'Khiếu nại điểm và/hoặc số lần làm lại của nhiệm vụ (hoặc sản phẩm) được giao cho chính người dùng, như nút "Khiếu nại" trên eWork; '
+    'Khiếu nại điểm và/hoặc số lần làm lại của sản phẩm (văn bản đi) do chính người dùng soạn, như nút "Khiếu nại" trên eWork; '
+    + 'văn bản đến không có điểm nên không khiếu nại được. '
     + 'lãnh đạo nhận thông báo để quyết định. Cần ít nhất một trong hai giá trị đề xuất và lý do; đang có khiếu nại chờ quyết định thì bị từ chối. '
     + DIRECT_SUFFIX + UNTRUSTED_NOTE,
   mode: 'direct',
@@ -138,7 +139,7 @@ export const requestNotRequiredTool = defineDirectTool({
     + DIRECT_SUFFIX + UNTRUSTED_NOTE,
   mode: 'direct',
   wave: 2,
-  roles: ['SPECIALIST'],
+  roles: ['SPECIALIST', 'SUPERVISOR'],
   annotations: TASK_WRITE_ANNOTATIONS,
   inputSchema: z.strictObject({ id: TASK_ID, reason: TEXT_REQUIRED.describe('Lý do chuyển lại.'), idempotencyKey: IDEMPOTENCY_KEY_SCHEMA }),
   outputSchema: NotRequiredResultSchema,

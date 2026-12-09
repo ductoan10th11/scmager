@@ -168,6 +168,19 @@ const makeDocument = async (management: Record<string, unknown> = {}, overrides:
   return String(created._id);
 };
 
+/**
+ * A product (outgoing document) drafted by SPECIALIST in department A: complaints
+ * and scores live on products only (A6, D3).
+ */
+const PRODUCT = { pageType: 'outgoing' } as const;
+const productManagement = (management: Record<string, unknown> = {}) => ({
+  assignment: { userId: users.SPECIALIST.id, fullName: 'Chuyên Viên Một', departmentId: deptA, departmentName: 'Phòng Tư pháp' },
+  assignmentMode: 'MANUAL',
+  ...management,
+});
+const makeProduct = (management: Record<string, unknown> = {}, overrides: Record<string, unknown> = {}) =>
+  makeDocument(productManagement(management), { ...PRODUCT, ...overrides });
+
 const raw = async (id: string) => OfficeDocumentContextModel.collection.findOne({ _id: new Types.ObjectId(id) });
 const auditsOf = async (id: string) => AuditLogModel.find({ entityId: id }).lean();
 
@@ -209,7 +222,13 @@ type Scenario = {
   write: (actor: AuthUser, id: string, options?: OfficeDocumentMutationOptions) => Promise<any>;
   /** A change to a field this action reads or writes. */
   stale: Record<string, unknown>;
+  /** The action works on a product, not a task (complaints: D3). */
+  product?: boolean;
 };
+
+const makeFor = (scenario: Scenario, overrides: Record<string, unknown> = {}) => (scenario.product
+  ? makeProduct(scenario.state(), overrides)
+  : makeDocument(scenario.state(), overrides));
 
 const SCENARIOS: Scenario[] = [
   {
@@ -217,17 +236,17 @@ const SCENARIOS: Scenario[] = [
     actor: 'OFFICE_CHIEF',
     auditAction: OFFICE_DOCUMENT_AUDIT_ACTIONS.updated,
     state: () => ({}),
-    preview: (actor, id) => previewManagedOfficeDocumentUpdate(actor, id, { dueDate: '30/07/2026', management: { manualScore: 3 } }),
-    write: (actor, id, options) => updateManagedOfficeDocumentContext(actor, id, { dueDate: '30/07/2026', management: { manualScore: 3 } }, options),
-    stale: { 'observation.point': 9 },
+    preview: (actor, id) => previewManagedOfficeDocumentUpdate(actor, id, { dueDate: '30/07/2026' }),
+    write: (actor, id, options) => updateManagedOfficeDocumentContext(actor, id, { dueDate: '30/07/2026' }, options),
+    stale: { 'management.overrides.dueDate': '29/07/2026' },
   },
   {
     key: 'officeDocumentManualCompletionService.complete',
     actor: 'DEPARTMENT_LEADER',
     auditAction: OFFICE_DOCUMENT_AUDIT_ACTIONS.manualCompleted,
     state: () => ({}),
-    preview: (actor, id) => previewOfficeDocumentManualCompletionService(actor, id, { score: 5 }),
-    write: (actor, id, options) => completeOfficeDocumentManuallyService(actor, id, { score: 5 }, options),
+    preview: (actor, id) => previewOfficeDocumentManualCompletionService(actor, id, { reworkCount: 2 }),
+    write: (actor, id, options) => completeOfficeDocumentManuallyService(actor, id, { reworkCount: 2 }, options),
     stale: { 'observation.reworkCount': 3 },
   },
   {
@@ -246,6 +265,7 @@ const SCENARIOS: Scenario[] = [
   },
   {
     key: 'officeDocumentComplaintService.request',
+    product: true,
     actor: 'SPECIALIST',
     auditAction: OFFICE_DOCUMENT_AUDIT_ACTIONS.complaintRequested,
     state: () => ({}),
@@ -255,6 +275,7 @@ const SCENARIOS: Scenario[] = [
   },
   {
     key: 'officeDocumentComplaintService.cancel',
+    product: true,
     actor: 'SPECIALIST',
     auditAction: OFFICE_DOCUMENT_AUDIT_ACTIONS.complaintCancelled,
     state: () => pendingComplaint(() => users.SPECIALIST.id),
@@ -264,6 +285,7 @@ const SCENARIOS: Scenario[] = [
   },
   {
     key: 'officeDocumentComplaintService.decide',
+    product: true,
     actor: 'OFFICE_CHIEF',
     auditAction: OFFICE_DOCUMENT_AUDIT_ACTIONS.complaintApproved,
     state: () => pendingComplaint(() => users.SPECIALIST.id),
@@ -332,7 +354,7 @@ test('9.1 audit: every office-document task write commits with its AuditLog in o
   await seed();
   for (const scenario of SCENARIOS) {
     const actor = users[scenario.actor];
-    const id = await makeDocument(scenario.state());
+    const id = await makeFor(scenario);
     const before = await raw(id);
     const notificationsBefore = await NotificationModel.countDocuments();
 
@@ -387,7 +409,7 @@ test('9.1 preview: every office-document task preview returns the current state 
     for (const actorKey of Object.keys(users) as ActorKey[]) {
       const actor = users[actorKey];
       const label = `${scenario.key} × ${actorKey}`;
-      const id = await makeDocument(scenario.state());
+      const id = await makeFor(scenario);
       const before = await raw(id);
       const notificationsBefore = await NotificationModel.countDocuments();
 
@@ -416,14 +438,14 @@ test('9.1 preview: every office-document task preview returns the current state 
   }
 
   // The preview shows the state it starts from and what the action does.
-  const id = await makeDocument();
+  const id = await makeProduct();
   const preview: any = await previewManagedOfficeDocumentUpdate(users.OFFICE_CHIEF, id, { management: { manualScore: 3 } });
   assert.equal(preview.data.current['management.manualScore'], null);
   assert.equal(preview.change.set['management.manualScore'], 3);
   assert.deepEqual(preview.change.changedFields, ['management.manualScore']);
   const decision: any = await previewOfficeDocumentComplaintDecisionService(
     users.OFFICE_CHIEF,
-    await makeDocument(pendingComplaint(() => users.SPECIALIST.id)),
+    await makeProduct(pendingComplaint(() => users.SPECIALIST.id)),
     { accept: true, note: 'Đồng ý' },
   );
   assert.equal(decision.data.complaint.status, 'PENDING');
@@ -438,7 +460,7 @@ test('9.1 fingerprint: a change to a field the action reads or writes is 409 STA
     const actor = users[scenario.actor];
 
     // Ingest refreshing updatedAt and fields the action does not read: no conflict.
-    const quietId = await makeDocument(scenario.state());
+    const quietId = await makeFor(scenario);
     const { fingerprint: quietFingerprint } = await scenario.preview(actor, quietId);
     const beforeTouch: any = await raw(quietId);
     await OfficeDocumentContextModel.updateOne({ _id: quietId }, { $set: ingestTouch });
@@ -448,7 +470,7 @@ test('9.1 fingerprint: a change to a field the action reads or writes is 409 STA
     assert.equal((await auditsOf(quietId)).length, 1, `${scenario.key}: written`);
 
     // A change to a field the action reads or writes: 409, nothing written.
-    const staleId = await makeDocument(scenario.state());
+    const staleId = await makeFor(scenario);
     const { fingerprint } = await scenario.preview(actor, staleId);
     await OfficeDocumentContextModel.updateOne({ _id: staleId }, { $set: scenario.stale });
     const before = await raw(staleId);
@@ -465,14 +487,12 @@ test('9.1 fingerprint: a change to a field the action reads or writes is 409 STA
     assert.equal((await auditsOf(staleId)).length, 1, `${scenario.key}: web write`);
   }
 
-  // A leader's score edit (timestamps:false: updatedAt does not move) between
-  // the preview and the write of update_task is caught, not silently overwritten.
-  const scoredId = await makeDocument();
-  const update = { dueDate: '30/07/2026', management: { manualScore: 3 } };
+  // A leader's score edit on a product between the preview and the write of
+  // update_task is caught, not silently overwritten.
+  const scoredId = await makeProduct();
+  const update = { createdDate: '20/07/2026', management: { manualScore: 3 } };
   const { fingerprint } = await previewManagedOfficeDocumentUpdate(users.OFFICE_CHIEF, scoredId, update);
-  const updatedAtBefore = (await raw(scoredId) as any).updatedAt.getTime();
   await updateManagedOfficeDocumentContext(users.COMMUNE_LEADER, scoredId, { management: { manualScore: 8 } });
-  assert.equal((await raw(scoredId) as any).updatedAt.getTime(), updatedAtBefore, 'the score edit kept updatedAt');
   const conflict = await settle(() => updateManagedOfficeDocumentContext(users.OFFICE_CHIEF, scoredId, update, { expectedFingerprint: fingerprint }));
   assert.equal((conflict as any).error?.code, OFFICE_DOCUMENT_STALE_CODE);
   assert.equal((await raw(scoredId) as any).management.manualScore, 8);
@@ -510,7 +530,7 @@ test('9.1 org check: another organization or none is refused like an unknown id 
     const sameRole = users[scenario.actor];
     // The same role in another organization.
     const outsider = sameRole.role.code === 'SPECIALIST' ? users.OTHER_ORG_SPECIALIST : users.OTHER_ORG_CHIEF;
-    const id = await makeDocument(scenario.state());
+    const id = await makeFor(scenario);
     const before = await raw(id);
     for (const actor of [
       outsider,
@@ -523,7 +543,7 @@ test('9.1 org check: another organization or none is refused like an unknown id 
       assert.deepEqual((preview as any).error, notFoundShape, `${scenario.key}: preview`);
       assert.deepEqual((write as any).error, notFoundShape, `${scenario.key}: write`);
     }
-    const orphanId = await makeDocument(scenario.state(), { organizationId: null });
+    const orphanId = await makeFor(scenario, { organizationId: null });
     for (const actor of [{ ...sameRole, organization: null }, { ...sameRole, organization: '' }]) {
       assert.deepEqual((await settle(() => scenario.preview(actor, orphanId)) as any).error, notFoundShape, `${scenario.key}: orphan preview`);
       assert.deepEqual((await settle(() => scenario.write(actor, orphanId)) as any).error, notFoundShape, `${scenario.key}: orphan write`);

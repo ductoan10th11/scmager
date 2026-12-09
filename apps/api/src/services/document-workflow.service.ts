@@ -2,6 +2,7 @@ import UserModel from '../models/user.model';
 import RoleModel from '../models/role.model';
 import type { AuthUser } from '../types/auth';
 import type { TrackLogItem } from './langson-dwr.service';
+import { worksAsSpecialist } from '../utils/roles';
 
 type TrackLogActor = {
   externalUsername: string | null;
@@ -196,14 +197,15 @@ export const resolveDocumentWorkflow = async (trackLogs: TrackLogItem[], complet
    * specialist forwards to afterwards is assisting, not owning it.
    */
   const primaryAssignee: (typeof assignees)[number] | null = assignees
-    .filter((participant) => participant.roleCode === 'SPECIALIST' && participant.userId && participant.receivedOrder)
+    // A supervisor is a specialist here: credited with the work it receives (I3).
+    .filter((participant) => worksAsSpecialist(participant.roleCode) && participant.userId && participant.receivedOrder)
     .sort((left, right) => Number(left.receivedOrder) - Number(right.receivedOrder))[0] ?? null;
 
   return { status: raw.status, currentAssignee, primaryAssignee, assignees };
 };
 
 export const documentWorkflowFiltersFor = async (actor: AuthUser, options: { includeDepartment?: boolean } = {}) => {
-  if (['ADMIN', 'OFFICE_CHIEF', 'COMMUNE_LEADER'].includes(actor.role.code)) {
+  if (['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER'].includes(actor.role.code)) {
     return { participant: {}, current: {}, processed: {} };
   }
 

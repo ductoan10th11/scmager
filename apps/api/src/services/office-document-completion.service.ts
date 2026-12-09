@@ -31,14 +31,20 @@ const parseOfficeDate = (value: unknown): Date | null => {
 export type BusinessCompletionInput = {
   incomingDocumentId: string;
   organizationId: string;
-  evidenceType: "DOCUMENT_RESULT" | "WORK_DECLARATION";
+  evidenceType: "DOCUMENT_RESULT" | "WORK_DECLARATION" | "PUBLICATION";
   evidenceId: string;
-  submittedBy: string;
+  submittedBy: string | null;
   submittedAt: Date;
-  approvedBy: string;
+  approvedBy: string | null;
   approvedAt: Date;
   point: number | null;
   reworkCount: number;
+  /**
+   * The outgoing product this evidence is about. A task the clerk's publication
+   * of this very product already completed counts as satisfied, not as
+   * completed elsewhere.
+   */
+  answeringProductId?: string;
 };
 
 export const effectiveOfficeDocumentCompletion = (context: any) => {
@@ -60,34 +66,37 @@ export const effectiveOfficeDocumentCompletion = (context: any) => {
   const businessAt = businessCompleted
     ? parseOfficeDate(business.submittedAt)
     : null;
+  // The clerk's publication outranks what the track log implies (decision F2).
+  const published = businessCompleted && business.evidenceType === "PUBLICATION";
 
   return {
     completed: official || businessCompleted,
-    completedAt: official ? officialAt : businessAt,
+    completedAt: official && !published ? officialAt : businessAt,
     source: officeDocumentCompletionSource(context),
     evidenceId: businessCompleted ? String(business.evidenceId ?? "") : null,
     approvedAt: businessCompleted ? parseOfficeDate(business.approvedAt) : null,
   };
 };
 
-// Whether the point recorded at business completion outranks every other source.
-// rawOfficeDocumentPoint reads by this rule and a manager's score edit writes by
-// it, so the two cannot disagree about which field a score has to land on.
-export const businessCompletionPointWins = (context: any) => {
-  const business = context?.management?.businessCompletion ?? {};
-  return business.completed === true && business.point !== null;
-};
+/**
+ * A6 (09/12/2026): an incoming document is a task with a deadline and carries
+ * no point. Points live on outgoing documents (products) only, so completion
+ * evidence never records one and nothing reads one back from a task.
+ */
+const isIncoming = (context: any) => context?.pageType === "incoming";
+
+/** Kept for callers of the old rule; a completion no longer records a point. */
+export const businessCompletionPointWins = (_context: any) => false;
 
 // Returns null when no source has supplied a point at all, which
 // effectiveOfficeDocumentPoint deliberately flattens to 0 for display and KPI
 // maths. Callers that must tell "not scored yet" from "scored zero" use this.
 export const rawOfficeDocumentPoint = (context: any): number | null => {
-  const point = businessCompletionPointWins(context)
-    ? context.management.businessCompletion.point
-    : context?.management?.manualScore
-      ?? context?.management?.overrides?.point
-      ?? context?.observation?.point
-      ?? null;
+  if (isIncoming(context)) return null;
+  const point = context?.management?.manualScore
+    ?? context?.management?.overrides?.point
+    ?? context?.observation?.point
+    ?? null;
   if (point === null || point === undefined || point === "") return null;
   const numeric = Number(point);
   return Number.isFinite(numeric) && numeric >= 0 ? numeric : null;
@@ -95,35 +104,11 @@ export const rawOfficeDocumentPoint = (context: any): number | null => {
 
 export const effectiveOfficeDocumentPoint = (context: any) => rawOfficeDocumentPoint(context) ?? 0;
 
-/**
- * The other fields a hand-set score must reach to take effect on a task:
- * business completion outranks manualScore in the list, and an imported point
- * outranks it in KPI. Anything that is not currently winning stays as it is.
- */
-export const incomingScoreSourceWrites = (context: any, score: unknown) => {
-  if (typeof score !== "number") return {};
-  return {
-    ...(businessCompletionPointWins(context)
-      ? { "management.businessCompletion.point": score }
-      : {}),
-    ...(context.management?.kpiImport?.importKey
-      ? { "management.kpiImport.point": score }
-      : {}),
-  };
-};
+/** A task carries no point (A6), so a score edit has nothing else to reach. */
+export const incomingScoreSourceWrites = (_context: any, _score: unknown) => ({});
 
-/**
- * Whether a submitted score differs from what the document counts today. The
- * edit form always posts a score, so a save that left it alone must not read as
- * a manager having scored the task.
- */
-export const incomingScoreChanges = (context: any, score: unknown) =>
-  typeof score === "number"
-  && (
-    score !== rawOfficeDocumentPoint(context)
-    || (Boolean(context?.management?.kpiImport?.importKey)
-      && score !== context.management.kpiImport.point)
-  );
+/** A task carries no point (A6): no edit of it is a score change. */
+export const incomingScoreChanges = (_context: any, _score: unknown) => false;
 
 /**
  * The score a person set by hand, or null if the document only has what an
@@ -141,29 +126,21 @@ export const handSetOfficeDocumentScore = (context: any): number | null => {
 };
 
 /**
- * A document is "awaiting a score" once it is finished but nobody has put a
- * point on it — the list leaders need in order to fill the gaps. A document
- * under not-required review waits for that decision first, and a confirmed one
- * never gets scored.
+ * Nothing waits for a leader's score any more: tasks carry none (A6) and every
+ * product is scored when it is received (A4, A5).
  */
 export const isOfficeDocumentAwaitingScore = (context: any) =>
-  !isOfficeDocumentNotRequired(context)
+  !isIncoming(context)
+  && !isOfficeDocumentNotRequired(context)
   && !isOfficeDocumentUnderNotRequiredReview(context)
   && effectiveOfficeDocumentCompletion(context).completed === true
   && rawOfficeDocumentPoint(context) === null;
 
+/** A product's own point (D1): it no longer inherits the point of the task it answers. */
 export const effectiveOfficeProductPoint = (
   context: any,
-  relatedPoint: unknown,
-) => {
-  if (relatedPoint === null || relatedPoint === undefined) {
-    return effectiveOfficeDocumentPoint(context);
-  }
-  const numeric = Number(relatedPoint);
-  return Number.isFinite(numeric) && numeric >= 0
-    ? numeric
-    : effectiveOfficeDocumentPoint(context);
-};
+  _relatedPoint?: unknown,
+) => effectiveOfficeDocumentPoint(context);
 
 export const effectiveOfficeDocumentReworkCount = (context: any) => {
   const business = context?.management?.businessCompletion ?? {};
@@ -179,7 +156,8 @@ export const applyOfficeDocumentBusinessCompletion = async (
   input: BusinessCompletionInput,
   session: ClientSession | null = null,
 ) => {
-  const point = input.point === null ? null : Math.max(0, Number(input.point) || 0);
+  // A6: a task carries no point, whatever evidence completes it.
+  const point = null;
   const reworkCount = Math.max(0, Math.trunc(Number(input.reworkCount) || 0));
   const update = await OfficeDocumentContextModel.findOneAndUpdate(
     {
@@ -215,8 +193,18 @@ export const applyOfficeDocumentBusinessCompletion = async (
     organizationId: input.organizationId,
     pageType: "incoming",
     "management.businessCompletion.completed": true,
-    "management.businessCompletion.evidenceType": input.evidenceType,
-    "management.businessCompletion.evidenceId": input.evidenceId,
+    $or: [
+      {
+        "management.businessCompletion.evidenceType": input.evidenceType,
+        "management.businessCompletion.evidenceId": input.evidenceId,
+      },
+      ...(input.answeringProductId
+        ? [{
+            "management.businessCompletion.evidenceType": "PUBLICATION",
+            "management.businessCompletion.evidenceId": input.answeringProductId,
+          }]
+        : []),
+    ],
   })
     .session(session ?? null)
     .lean();
@@ -315,3 +303,51 @@ export const clearOfficeDocumentBusinessCompletion = async (
   },
   { new: true, runValidators: true, session: session ?? undefined },
 ).lean();
+
+const PRODUCT_PAGE_TYPES = ["outgoing", "outgoing_c2"];
+
+/**
+ * "Văn thư ban hành": a published outgoing document completes the incoming task
+ * it answers (B4). The first publication wins (D5): an existing completion is
+ * kept unless it was a leader's bare MANUAL confirmation. The task carries no
+ * point (A6), so none is recorded.
+ */
+export const completeIncomingFromPublication = async (incoming: any, product: any) => {
+  if (!incoming?._id || !incoming.organizationId || !product?._id) return null;
+  if (
+    product.organizationId
+    && String(product.organizationId) !== String(incoming.organizationId)
+  ) return null;
+  const publication = product.management?.publication ?? {};
+  if (publication.published !== true) return null;
+  const receivedAt = publication.receivedAt ?? new Date();
+  const performer = product.management?.assignment?.userId;
+  return applyOfficeDocumentBusinessCompletion({
+    incomingDocumentId: String(incoming._id),
+    organizationId: String(incoming.organizationId),
+    evidenceType: "PUBLICATION",
+    evidenceId: String(product._id),
+    submittedBy: performer ? String(performer) : null,
+    submittedAt: publication.publishedAt ?? receivedAt,
+    approvedBy: null,
+    approvedAt: receivedAt,
+    point: null,
+    reworkCount: 0,
+  });
+};
+
+/** An incoming task that reaches the server after its answer was published. */
+export const completeIncomingFromPublishedProducts = async (incoming: any) => {
+  if (incoming?.pageType !== "incoming" || !incoming.externalDocumentId) return null;
+  const business = incoming.management?.businessCompletion ?? {};
+  if (business.completed === true && business.evidenceType !== "MANUAL") return null;
+  const product = await OfficeDocumentContextModel.findOne({
+    sourceHost: incoming.sourceHost,
+    pageType: { $in: PRODUCT_PAGE_TYPES },
+    "observation.relatedIncomingDocumentId": String(incoming.externalDocumentId),
+    "management.publication.published": true,
+  })
+    .sort({ "management.publication.publishedAt": 1, _id: 1 })
+    .lean();
+  return product ? completeIncomingFromPublication(incoming, product) : null;
+};

@@ -222,76 +222,25 @@ const importedFromPl4 = () => ({
   kpiImport: { importKey: "pl4-key", point: 2, assignedQuantity: 1, completedQuantity: 1 },
 });
 
-test("a score-only save writes the score and bookkeeping, and nothing about ownership", async () => {
-  const document = routedDocument({ ...completedByEvidence(3), ...importedFromPl4() });
-  const { set, saved } = await saveManaged(document, { management: { manualScore: 1.18 } });
-  assert.deepEqual(Object.keys(set).sort(), [
-    "management.assignmentMode",
-    "management.businessCompletion.point",
-    "management.kpiImport.point",
-    "management.manualScore",
-    "management.scoreEditedAt",
-    "management.scoreEditedBy",
-    "management.updatedAt",
-    "management.updatedBy",
-  ]);
-  assert.deepEqual(saved.management.assignment, document.management.assignment);
-  assert.equal(effectiveOfficeDocumentOwnerId(saved), effectiveOfficeDocumentOwnerId(document));
-  assert.equal(performanceDocumentOwnerId(saved), performanceDocumentOwnerId(document));
-});
-
-test("a score takes effect over the business completion point that was winning", async () => {
-  const { set, saved, data } = await saveManaged(routedDocument(completedByEvidence(3)), {
-    management: { manualScore: 1.4 },
-  });
-  assert.equal(set["management.businessCompletion.point"], 1.4);
-  assert.equal(set["management.kpiImport.point"], undefined);
-  assert.equal(rawOfficeDocumentPoint(saved), 1.4);
-  assert.deepEqual(data.tracking, { score: 1.4, rawScore: 1.4, awaitingScore: false, manualScore: 1.4 });
-});
-
-test("a score of zero still replaces the winning business completion point", async () => {
-  const { saved } = await saveManaged(routedDocument(completedByEvidence(3)), { management: { manualScore: 0 } });
-  assert.equal(rawOfficeDocumentPoint(saved), 0);
-});
-
-test("a business completion that is not winning is left alone", async () => {
-  const unscored = await saveManaged(routedDocument(completedByEvidence(null)), { management: { manualScore: 2 } });
-  assert.equal(unscored.set["management.businessCompletion.point"], undefined);
-  assert.equal(rawOfficeDocumentPoint(unscored.saved), 2);
-
-  const reopened = await saveManaged(
-    routedDocument({ businessCompletion: { completed: false, point: 3 } }),
-    { management: { manualScore: 2 } },
-  );
-  assert.equal(reopened.set["management.businessCompletion.point"], undefined);
-});
-
-test("a score reaches the KPI point of an imported document", async () => {
-  const { set, saved } = await saveManaged(routedDocument(importedFromPl4()), { management: { manualScore: 0.9 } });
-  assert.equal(set["management.kpiImport.point"], 0.9);
-  assert.equal(saved.management.kpiImport.point, 0.9);
-  assert.equal(saved.management.kpiImport.importKey, "pl4-key");
-  assert.equal(set["management.businessCompletion.point"], undefined);
-});
-
-test("a kpiImport with no key is not an import, so its point is left alone", async () => {
-  const { set } = await saveManaged(routedDocument({ kpiImport: { importKey: "", point: null } }), {
-    management: { manualScore: 0.9 },
-  });
-  assert.equal(set["management.kpiImport.point"], undefined);
-});
-
-test("clearing the score leaves the business completion and KPI points alone", async () => {
-  for (const manualScore of [null, ""]) {
-    const { set, saved } = await saveManaged(routedDocument({ ...completedByEvidence(3), ...importedFromPl4() }), {
-      management: { manualScore },
-    });
-    assert.equal(set["management.manualScore"], null);
-    assert.equal(set["management.businessCompletion.point"], undefined);
-    assert.equal(set["management.kpiImport.point"], undefined);
-    assert.equal(saved.management.businessCompletion.point, 3);
-    assert.equal(saved.management.kpiImport.point, 2);
+test("a score sent with a task edit is dropped; nothing about points or ownership is written (A6)", async () => {
+  for (const manualScore of [1.18, 0, null, ""]) {
+    const document = routedDocument({ ...completedByEvidence(3), ...importedFromPl4() });
+    const { set, saved, data } = await saveManaged(document, { management: { manualScore } });
+    for (const path of [
+      "management.manualScore",
+      "management.businessCompletion.point",
+      "management.kpiImport.point",
+      "management.scoreEditedAt",
+      "management.scoreEditedBy",
+    ]) {
+      assert.equal(path in set, false, `${path} for ${manualScore}`);
+    }
+    assert.deepEqual(saved.management.assignment, document.management.assignment);
+    assert.equal(effectiveOfficeDocumentOwnerId(saved), effectiveOfficeDocumentOwnerId(document));
+    assert.equal(performanceDocumentOwnerId(saved), performanceDocumentOwnerId(document));
+    assert.equal(rawOfficeDocumentPoint(saved), null);
+    assert.equal(data.tracking.score, 0);
+    assert.equal(data.tracking.awaitingScore, false);
   }
 });
 
@@ -834,9 +783,9 @@ const complaintFrom = async (actorId: string) => {
   }
 };
 
-test("a complaint is allowed for the primary owner and refused for the old assignment holder", async () => {
-  await assert.doesNotReject(complaintFrom(specialist));
-  await assert.rejects(complaintFrom(leader), (error: any) => error?.statusCode === 403);
+test("a task takes no complaint from anyone: it carries no point (A6, D3)", async () => {
+  await assert.rejects(complaintFrom(specialist), (error: any) => error?.statusCode === 400);
+  await assert.rejects(complaintFrom(leader), (error: any) => error?.statusCode === 400);
 });
 
 test("a work declaration links to the task's owner, not the assignment holder", () => {

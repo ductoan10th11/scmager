@@ -26,10 +26,13 @@ import { isOfficeDocumentNotRequired } from "./office-document-not-required-stat
 import { officeDocumentOwnerDirectoryFor } from "./office-document-owner-directory.service";
 import { parseOfficeDate } from "./office-document-projection.service";
 
+import { hasOfficeChiefPowers, isSupervisor, worksAsSpecialist } from "../utils/roles";
 const idOf = (value: any) => String(value?._id ?? value ?? "");
 const isAdmin = (actor: AuthUser) => actor.role.code === "ADMIN";
+// SUPERVISOR holds the office chief's powers (I2), except on its own links (I3).
 const isOrganizationLeader = (actor: AuthUser) =>
-  ["OFFICE_CHIEF", "COMMUNE_LEADER"].includes(actor.role.code);
+  hasOfficeChiefPowers(actor.role) || actor.role.code === "COMMUNE_LEADER";
+const isApproverRole = (role: any) => hasOfficeChiefPowers(role) || role?.code === "COMMUNE_LEADER";
 const isDepartmentLeader = (actor: AuthUser) =>
   actor.role.code === "DEPARTMENT_LEADER";
 const isDuplicateKeyError = (error: any) => Number(error?.code) === 11000;
@@ -267,7 +270,7 @@ const eligibleApproversFor = async (actor: AuthUser, organizationId: string) => 
   });
   return users.filter((candidate: any) => {
     if (idOf(candidate) === actor.id) return false;
-    if (["OFFICE_CHIEF", "COMMUNE_LEADER"].includes(candidate.role?.code)) return true;
+    if (isApproverRole(candidate.role)) return true;
     return candidate.role?.code === "DEPARTMENT_LEADER"
       && actor.department
       && idOf(candidate.department) === actor.department;
@@ -279,10 +282,11 @@ const fixedApproverFor = async (
   organizationId: string,
   requestedApprover: unknown,
 ) => {
-  if (isOrganizationLeader(actor)) return { selfApproved: true, currentApprover: actor.id };
-  if (actor.role.code === "SPECIALIST") {
+  // A supervisor's own link goes up like a specialist's (I3).
+  if (worksAsSpecialist(actor.role)) {
     return { selfApproved: false, currentApprover: null };
   }
+  if (isOrganizationLeader(actor)) return { selfApproved: true, currentApprover: actor.id };
   if (!isDepartmentLeader(actor)) {
     throw forbidden("Vai trò này không được gửi duyệt liên kết sản phẩm.");
   }
@@ -296,8 +300,9 @@ const fixedApproverFor = async (
   const target = requestedId
     ? candidates.find((candidate: any) => idOf(candidate) === requestedId)
     : candidates.find((candidate: any) =>
-      ["OFFICE_CHIEF", "COMMUNE_LEADER"].includes(candidate.role?.code));
-  if (!target || !["OFFICE_CHIEF", "COMMUNE_LEADER"].includes(target.role?.code)) {
+      ["OFFICE_CHIEF", "COMMUNE_LEADER"].includes(candidate.role?.code))
+      ?? candidates.find((candidate: any) => isSupervisor(candidate.role));
+  if (!target || !isApproverRole(target.role)) {
     throw badRequest("Trưởng phòng phải gửi Chánh văn phòng hoặc Lãnh đạo xã duyệt.");
   }
   return { selfApproved: false, currentApprover: idOf(target) };
@@ -306,6 +311,8 @@ const fixedApproverFor = async (
 const canApproveOpen = async (actor: AuthUser, link: any) => {
   if (!link.approval?.openToHigher || isAdmin(actor)) return false;
   ensureOrganization(actor, link.organization);
+  if (isSupervisor(actor.role)
+    && [link.performedBy, link.submittedBy].some((person) => idOf(person) === actor.id)) return false;
   if (isOrganizationLeader(actor)) return true;
   if (!isDepartmentLeader(actor) || !actor.department) return false;
   const performer: any = link.performedBy?._id
@@ -372,9 +379,11 @@ const SOURCE_COMPLETED_ELSEWHERE = "Nhiệm vụ nguồn đã được hoàn th�
  * whether approving `linkId` would find the source task completed by other
  * evidence (previews only; the write learns it from the conditional update).
  */
-const sourceCompletedElsewhere = (incoming: any, linkId: string) => {
+const sourceCompletedElsewhere = (incoming: any, linkId: string, outgoingId = "") => {
   const business = incoming?.management?.businessCompletion ?? {};
   if (business.completed !== true || business.evidenceType === "MANUAL") return false;
+  // The clerk published this very product: the link only confirms that completion.
+  if (business.evidenceType === "PUBLICATION" && outgoingId && idOf(business.evidenceId) === outgoingId) return false;
   return !(business.evidenceType === "DOCUMENT_RESULT" && idOf(business.evidenceId) === linkId);
 };
 
@@ -424,6 +433,7 @@ const applyLinkCompletion = async (
   approvedAt,
   point: values.point,
   reworkCount: values.reworkCount,
+  answeringProductId: idOf(link.outgoingDocument),
 }, session);
 };
 
@@ -578,9 +588,8 @@ const finalizeLinkApproval = async ({
       { _id: idOf(outgoing), organizationId },
       {
         $set: {
+          // D1: linking marks the task as answered; the product keeps its own score.
           "management.product.classification": "LINKED_RESULT",
-          "management.product.scoreStatus": "NOT_APPLICABLE",
-          "management.product.scoreSource": "SOURCE_TASK",
           "management.product.lastReconciledAt": now,
           "management.product.lastError": "",
         },
@@ -697,11 +706,9 @@ export const listDocumentResultLinksService = async (
     .filter((candidate: any) => {
       if (idOf(candidate) === actor.id) return false;
       if (isDepartmentLeader(actor)) {
-        return ["OFFICE_CHIEF", "COMMUNE_LEADER"].includes(
-          candidate.role?.code,
-        );
+        return isApproverRole(candidate.role);
       }
-      if (actor.role.code === "OFFICE_CHIEF") {
+      if (hasOfficeChiefPowers(actor.role)) {
         return candidate.role?.code === "COMMUNE_LEADER";
       }
       return false;
@@ -821,7 +828,7 @@ export const previewDocumentResultLinkCreateService = async (
   const plan = await planDocumentResultLinkCreate(actor, body, null, { backfill: false });
   const { outgoing, incoming, existing, approver, performedBy } = plan;
   // A self-approved link is finalized at once: refuse now what the approval would refuse.
-  if (approver.selfApproved && incoming && sourceCompletedElsewhere(incoming, existing ? idOf(existing) : "")) {
+  if (approver.selfApproved && incoming && sourceCompletedElsewhere(incoming, existing ? idOf(existing) : "", idOf(outgoing))) {
     throw conflict(SOURCE_COMPLETED_ELSEWHERE);
   }
   return {
@@ -1052,8 +1059,8 @@ const checkDocumentResultLinkDecision = async (
       throw badRequest("Người duyệt mới không hợp lệ.");
     }
     const validTarget = isDepartmentLeader(actor)
-      ? ["OFFICE_CHIEF", "COMMUNE_LEADER"].includes(target.role?.code)
-      : actor.role.code === "OFFICE_CHIEF"
+      ? isApproverRole(target.role)
+      : hasOfficeChiefPowers(actor.role)
         ? target.role?.code === "COMMUNE_LEADER"
         : false;
     if (!validTarget || targetId === actor.id) {
@@ -1078,7 +1085,7 @@ export const previewDocumentResultLinkDecisionService = async (
   const linkId = assertObjectId(id, "id");
   const checked = await checkDocumentResultLinkDecision(actor, action, linkId, body, null, false);
   const { current, note, targetId, target } = checked;
-  if (action === "approve" && current.incomingDocument && sourceCompletedElsewhere(current.incomingDocument, linkId)) {
+  if (action === "approve" && current.incomingDocument && sourceCompletedElsewhere(current.incomingDocument, linkId, idOf(current.outgoingDocument))) {
     throw conflict(SOURCE_COMPLETED_ELSEWHERE);
   }
   const change = action === "approve"

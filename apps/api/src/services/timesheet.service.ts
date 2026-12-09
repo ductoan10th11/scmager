@@ -5,6 +5,7 @@ import { AuthUser } from '../types/auth';
 import { canonicalHash } from '../utils/canonical-hash';
 import { HttpError, badRequest, conflict, forbidden, notFound } from '../utils/http-error';
 import { runMutation, type MutationSession } from '../utils/run-mutation';
+import { worksAsSpecialist } from '../utils/roles';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -24,7 +25,8 @@ const assertObjectId = (value: unknown, field: string) => {
   return value;
 };
 
-const isSpecialist  = (a: AuthUser) => a.role.code === 'SPECIALIST';
+// A supervisor keeps its own timesheet like the specialist it is (I3).
+const isSpecialist  = (a: AuthUser) => worksAsSpecialist(a.role);
 const isDeptLeader  = (a: AuthUser) => a.role.code === 'DEPARTMENT_LEADER';
 
 const CAPACITY = 480; // minutes (8h default)

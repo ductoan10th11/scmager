@@ -13,6 +13,7 @@ import { parseOfficeDate } from '../../services/office-document-projection.servi
 import { vietnamDateKey } from '../../services/work-policy.service';
 import type { AuthUser } from '../../types/auth';
 import { HttpError } from '../../utils/http-error';
+import { isSupervisor } from '../../utils/roles';
 import { toVietnamIso } from '../dates';
 import { PersonRefSchema } from '../projection';
 import { CONFIRM_PREVIEW_SHAPE, defineConfirmTool } from '../tool-types';
@@ -135,7 +136,10 @@ const currentValueOf = (task: any, name: UpdateTaskField): string | number | nul
  * counted `manualScore` cleared until a leader approves. The preview compares
  * against and shows that state, not `manualScore`.
  */
-const isScoreProposal = (actor: AuthUser, task: any) => task?.pageType !== 'incoming' && actor.role.code === 'SPECIALIST';
+// A specialist only proposes a product's score; so does a supervisor on its own product (I3).
+const isScoreProposal = (actor: AuthUser, task: any) => task?.pageType !== 'incoming'
+  && (actor.role.code === 'SPECIALIST'
+    || (isSupervisor(actor.role) && String(task?.management?.assignment?.userId ?? '') === actor.id));
 
 type ProposalState = { proposedPoint: number | null; scoreStatus: string; countedScore: number | null };
 const proposalStateOf = (task: any): ProposalState => ({
@@ -188,6 +192,10 @@ const planUpdate = async (actor: AuthUser, args: UpdateArgs) => {
       body.reworkCount = args.reworkCount;
       changed.push('reworkCount');
     }
+  }
+  // A6: a task (văn bản đến) carries no point; scores live on outgoing documents.
+  if (args.score !== undefined && task?.pageType === 'incoming') {
+    throw new HttpError(400, 'Văn bản đến không có điểm. Điểm được chấm trên văn bản đi.', undefined, 'TASK_HAS_NO_SCORE');
   }
   const proposal = args.score !== undefined && isScoreProposal(actor, task);
   if (args.score !== undefined) {
@@ -361,7 +369,7 @@ const completionResultOf = (serviceResult: any) => ({
 const completeInput = z.strictObject({
   id: TASK_ID,
   completedDate: DAY_INPUT.optional().describe('Ngày hoàn thành YYYY-MM-DD (giờ Việt Nam), không sau hôm nay; bỏ trống = hôm nay.'),
-  score: POINT.optional().describe('Điểm của nhiệm vụ (bỏ trống = giữ điểm hiện có).'),
+  score: POINT.optional().describe('Không dùng nữa: văn bản đến không có điểm, giá trị gửi lên bị bỏ qua.'),
   reworkCount: REWORK_COUNT.optional().describe('Số lần làm lại (bỏ trống = giữ số hiện có).'),
 });
 
@@ -385,7 +393,7 @@ export const completeTaskManuallyTool = defineConfirmTool({
   title: 'Xác nhận hoàn thành nhiệm vụ',
   description:
     'Lãnh đạo xác nhận một nhiệm vụ (văn bản đến) đã hoàn thành mà không chờ eOffice, như nút "Xác nhận hoàn thành" trên eWork: '
-    + 'ngày hoàn thành (mặc định hôm nay), có thể kèm điểm và số lần làm lại. Trưởng phòng chỉ với nhiệm vụ của chuyên viên trong phòng mình; '
+    + 'ngày hoàn thành (mặc định hôm nay). Văn bản đến không có điểm. Trưởng phòng chỉ với nhiệm vụ của chuyên viên trong phòng mình; '
     + 'nhiệm vụ đang trong quy trình "không cần làm" hoặc đã hoàn thành bị từ chối như trên web. Hoàn tác bằng undo_manual_completion. '
     + CONFIRM_SUFFIX + UNTRUSTED_NOTE,
   mode: 'confirm',
@@ -409,11 +417,10 @@ export const completeTaskManuallyTool = defineConfirmTool({
       completed: true,
       completionSource: 'MANUAL',
       completedAt: toVietnamIso(new Date(checked.change.completedAt)),
-      point: checked.change.score ?? before.point,
+      point: null,
       reworkCount: numberOrNull(checked.change.reworkCount),
     };
     const extras = [
-      ...(checked.change.score === null ? [] : [`điểm ${checked.change.score}`]),
       ...(args.reworkCount === undefined ? [] : [`số lần làm lại ${args.reworkCount}`]),
     ];
     return {

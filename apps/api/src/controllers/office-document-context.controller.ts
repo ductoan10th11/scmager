@@ -6,9 +6,11 @@ import {
   getNextManagedOfficeDocumentReference as getNextManagedOfficeDocumentReferenceService,
   ingestIncomingBySymbol as ingestIncomingBySymbolService,
   listOfficeDocumentContexts,
+  lookupIncomingDocument,
   updateManagedOfficeDocumentContext as updateManagedOfficeDocumentContextService,
   upsertOfficeDocumentContext,
 } from "../services/office-document-context.service";
+import { receiveOutgoingPublication } from "../services/office-document-publication.service";
 import {
   cancelOfficeDocumentComplaintService,
   decideOfficeDocumentComplaintService,
@@ -21,7 +23,16 @@ export const receiveOfficeDocumentContext = async (
   next: NextFunction,
 ) => {
   try {
-    const result = await upsertOfficeDocumentContext(req.body);
+    // A document eOffice has not given an ID yet cannot be matched to anything.
+    // Answer 2xx so the extension does not retry it (api-contract B5).
+    const documentId = req.body && typeof req.body === "object" ? req.body.documentId : undefined;
+    if (typeof documentId !== "string" || !documentId.trim()) {
+      res.status(200).json({ data: null, skipped: true, reason: "NO_DOCUMENT_ID" });
+      return;
+    }
+    const result = req.body.pageType === "outgoing_management"
+      ? await receiveOutgoingPublication(req.body)
+      : await upsertOfficeDocumentContext(req.body);
     res.status(result.data?.created ? 201 : 200).json(result);
   } catch (error) {
     next(error);
@@ -164,6 +175,18 @@ export const cancelOfficeDocumentComplaint = async (
 ) => {
   try {
     res.status(200).json(await cancelOfficeDocumentComplaintService(actor(req), req.params.id));
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const lookupExtensionIncomingDocument = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) => {
+  try {
+    res.json(await lookupIncomingDocument(req.query.documentId));
   } catch (error) {
     next(error);
   }

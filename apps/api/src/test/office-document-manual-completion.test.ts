@@ -108,20 +108,20 @@ test("a leader completes a task without touching eOffice state or its owner", as
   assert.equal(effectiveOfficeDocumentOwnerId(saved), specialist);
 });
 
-test("completing keeps the score source and the rework count", async () => {
+test("completing keeps the rework count; a task carries no point (A6)", async () => {
   const document = task({ manualScore: 3 });
   const { write } = await run(document, () =>
     completeOfficeDocumentManuallyService(actorOf("OFFICE_CHIEF"), documentId, {}));
   const saved = applySet(document, write.set);
-  assert.equal(rawOfficeDocumentPoint(saved), 3);
+  assert.equal(rawOfficeDocumentPoint(saved), null);
   assert.equal(effectiveOfficeDocumentReworkCount(saved), 2);
 });
 
-test("a completed task with no score is left awaiting one", async () => {
+test("a completed task is never left awaiting a score (A6)", async () => {
   const document = task();
   const { write } = await run(document, () =>
     completeOfficeDocumentManuallyService(actorOf("OFFICE_CHIEF"), documentId, {}));
-  assert.equal(isOfficeDocumentAwaitingScore(applySet(document, write.set)), true);
+  assert.equal(isOfficeDocumentAwaitingScore(applySet(document, write.set)), false);
 });
 
 test("an earlier date is recorded at the end of office hours, in Vietnam time", async () => {
@@ -224,36 +224,29 @@ test("real evidence replaces a manual completion", async () => {
   ]);
 });
 
-test("the score and rework count entered on completing take effect", async () => {
-  const document = task();
-  const { write } = await run(document, () =>
-    completeOfficeDocumentManuallyService(actorOf("OFFICE_CHIEF"), documentId, { score: 1.18, reworkCount: 1 }));
-  const saved = applySet(document, write.set);
-  assert.equal(rawOfficeDocumentPoint(saved), 1.18);
-  assert.equal(effectiveOfficeDocumentReworkCount(saved), 1);
-  assert.equal(isOfficeDocumentAwaitingScore(saved), false);
-  assert.ok(saved.management.scoreEditedAt);
+test("a score sent on completing is dropped; the rework count takes effect (D4)", async () => {
+  for (const score of [1.18, 0]) {
+    const document = task();
+    const { write } = await run(document, () =>
+      completeOfficeDocumentManuallyService(actorOf("OFFICE_CHIEF"), documentId, { score, reworkCount: 1 }));
+    assert.equal("management.manualScore" in write.set, false);
+    assert.equal("management.scoreEditedAt" in write.set, false);
+    const saved = applySet(document, write.set);
+    assert.equal(rawOfficeDocumentPoint(saved), null);
+    assert.equal(effectiveOfficeDocumentReworkCount(saved), 1);
+    assert.equal(isOfficeDocumentAwaitingScore(saved), false);
+  }
 });
 
-test("a score of zero counts as scored, not as missing", async () => {
-  const document = task();
-  const { write } = await run(document, () =>
-    completeOfficeDocumentManuallyService(actorOf("OFFICE_CHIEF"), documentId, { score: 0, reworkCount: 0 }));
-  const saved = applySet(document, write.set);
-  assert.equal(rawOfficeDocumentPoint(saved), 0);
-  assert.equal(isOfficeDocumentAwaitingScore(saved), false);
-  assert.equal(effectiveOfficeDocumentReworkCount(saved), 0);
-});
-
-test("on an imported task they reach the values KPI reads", async () => {
+test("on an imported task the rework count reaches the value KPI reads, the score does not", async () => {
   const document = task({ kpiImport: { importKey: "k", point: 5, reworkCount: 3 } });
   const { write } = await run(document, () =>
     completeOfficeDocumentManuallyService(actorOf("OFFICE_CHIEF"), documentId, { score: 2, reworkCount: 1 }));
-  assert.equal(write.set["management.kpiImport.point"], 2);
+  assert.equal("management.kpiImport.point" in write.set, false);
   assert.equal(write.set["management.kpiImport.reworkCount"], 1);
 });
 
-test("what the leader entered survives undoing the completion", async () => {
+test("the rework count the leader entered survives undoing the completion", async () => {
   const document = task();
   const { write } = await run(document, () =>
     completeOfficeDocumentManuallyService(actorOf("OFFICE_CHIEF"), documentId, { score: 2, reworkCount: 1 }));
@@ -261,7 +254,7 @@ test("what the leader entered survives undoing the completion", async () => {
   const { write: undo } = await run(completed, () =>
     undoOfficeDocumentManualCompletionService(actorOf("OFFICE_CHIEF"), documentId));
   const reopened = applySet(completed, undo.set);
-  assert.equal(rawOfficeDocumentPoint(reopened), 2);
+  assert.equal(rawOfficeDocumentPoint(reopened), null);
   assert.equal(effectiveOfficeDocumentReworkCount(reopened), 1);
 });
 

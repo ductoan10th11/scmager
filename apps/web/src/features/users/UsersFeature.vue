@@ -1,6 +1,7 @@
 <script setup>
-import { ref, onMounted, watch } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { UserService } from '@/features/users/services/user.service'
+import { useAuth } from '@/features/auth/composables/useAuth'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -185,10 +186,14 @@ const getInitials = (name) => {
   return name.split(' ').map(n => n[0]).join('').substring(0, 2).toUpperCase()
 }
 
+const { user: currentUser } = useAuth()
+const isAdmin = computed(() => currentUser.value?.role?.code === 'ADMIN')
+
 const getRoleConfig = (code, name) => {
   switch (code) {
     case 'ADMIN':            return { bg: 'bg-rose-100',   text: 'text-rose-700',   border: 'border-rose-200',   label: 'Quản trị hệ thống' }
     case 'OFFICE_CHIEF':     return { bg: 'bg-purple-100', text: 'text-purple-700', border: 'border-purple-200', label: 'Chánh văn phòng' }
+    case 'SUPERVISOR':       return { bg: 'bg-teal-100',   text: 'text-teal-700',   border: 'border-teal-200',   label: 'Chuyên viên giám sát' }
     case 'COMMUNE_LEADER':   return { bg: 'bg-indigo-100', text: 'text-indigo-700', border: 'border-indigo-200', label: 'Lãnh đạo xã' }
     case 'DEPARTMENT_LEADER':return { bg: 'bg-amber-100',  text: 'text-amber-700',  border: 'border-amber-200',  label: 'Trưởng phòng' }
     default:                 return { bg: 'bg-zinc-100',   text: 'text-zinc-700',   border: 'border-zinc-200',   label: name || 'Chuyên viên' }
@@ -432,6 +437,8 @@ const getRoleConfig = (code, name) => {
                 <SelectItem value="DEPARTMENT_LEADER">Trưởng phòng</SelectItem>
                 <SelectItem value="COMMUNE_LEADER">Lãnh đạo xã</SelectItem>
                 <SelectItem value="OFFICE_CHIEF">Chánh văn phòng</SelectItem>
+                <!-- I4: only ADMIN gives the supervisor role. -->
+                <SelectItem v-if="isAdmin || formData.roleCode === 'SUPERVISOR'" value="SUPERVISOR" :disabled="!isAdmin">Chuyên viên giám sát</SelectItem>
               </SelectContent>
             </Select>
           </div>

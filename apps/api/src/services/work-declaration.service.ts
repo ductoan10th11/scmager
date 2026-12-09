@@ -23,21 +23,27 @@ import {
   appendOfficeDocumentManagementNote,
   updateOfficeDocumentBusinessCompletionValues,
 } from './office-document-completion.service';
+import { authorityLevel, hasOfficeChiefPowers, isSupervisor, worksAsSpecialist } from '../utils/roles';
 
 const idOf = (value: any) => String(value?._id ?? value ?? '');
 const isAdmin = (actor: AuthUser) => actor.role.code === 'ADMIN';
 const isSpecialist = (actor: AuthUser) => actor.role.code === 'SPECIALIST';
 const isDepartmentLeader = (actor: AuthUser) => actor.role.code === 'DEPARTMENT_LEADER';
 const isSelfApprover = (actor: AuthUser) => ['ADMIN', 'OFFICE_CHIEF', 'COMMUNE_LEADER'].includes(actor.role.code);
-// Higher-level org roles (OFFICE_CHIEF/COMMUNE_LEADER) may act on any work
-// declaration/point adjustment in the org, at any stage, not only when they
-// are the recorded currentApprover — they outrank whoever is currently set.
+// Org-wide roles that outrank the people they act on. A supervisor (I2) acts
+// as an office chief on other people's work, never on their own (I3).
+const actsOrgWide = (actor: AuthUser) => isSelfApprover(actor) || isSupervisor(actor.role);
+// Higher-level org roles (OFFICE_CHIEF/COMMUNE_LEADER, and SUPERVISOR on
+// others' work) may act on any work declaration/point adjustment in the org,
+// at any stage, not only when they are the recorded currentApprover — they
+// outrank whoever is currently set.
 const isElevatedOverride = async (actor: AuthUser, ownerId: string, organizationId: string) => {
-  if (!isSelfApprover(actor)) return false;
+  if (!actsOrgWide(actor)) return false;
+  if (isSupervisor(actor.role) && ownerId === actor.id) return false;
   if (!actor.organization || actor.organization !== organizationId) return false;
   const owner = await userRepository.findPublicById(ownerId);
   if (!owner) return false;
-  return Number(actor.role.level) < Number((owner as any).role?.level);
+  return authorityLevel(actor.role) < Number((owner as any).role?.level);
 };
 const scheduleLocks = new Map<string, Promise<void>>();
 type WorkMutationSession = MutationSession;
@@ -214,12 +220,12 @@ const resolveDeclarationOwner = async (actor: AuthUser, assigneeId: unknown) => 
     };
   }
 
-  if (actor.role.level > 3) throw forbidden('Only leaders can assign work to another user.');
+  if (authorityLevel(actor.role) > 3) throw forbidden('Only leaders can assign work to another user.');
   const targetId = assertObjectId(assigneeId, 'assigneeId');
   const target = await userRepository.findPublicById(targetId);
   if (!target || (target as any).status !== 'ACTIVE') throw badRequest('assigneeId must reference an active user.');
   const targetRoleLevel = Number((target as any).role?.level);
-  if (!Number.isFinite(targetRoleLevel) || (!isAdmin(actor) && !['OFFICE_CHIEF', 'COMMUNE_LEADER'].includes(actor.role.code) && targetRoleLevel <= actor.role.level)) {
+  if (!Number.isFinite(targetRoleLevel) || (!isAdmin(actor) && !hasOfficeChiefPowers(actor.role) && actor.role.code !== 'COMMUNE_LEADER' && targetRoleLevel <= actor.role.level)) {
     throw forbidden('Work can only be assigned to a user with a lower role level.');
   }
   ensureSameOrganization(actor, target);
@@ -252,7 +258,8 @@ const resolveSubmissionApprover = async (
 ) => {
   if (isSelfApprover(actor)) return { approverId: actor.id, selfApproved: true, openToHigher: false };
 
-  if (isSpecialist(actor)) {
+  // A supervisor's own work goes up like a specialist's (I3).
+  if (worksAsSpecialist(actor.role)) {
     // The business rule is deliberately not tied to a single department
     // leader: any higher-level user in the same organization may approve.
     return { approverId: null, selfApproved: false, openToHigher: true };
@@ -267,12 +274,12 @@ const resolveSubmissionApprover = async (
       });
       const defaultApprover = candidates.find((candidate: any) =>
         ['OFFICE_CHIEF', 'COMMUNE_LEADER'].includes(candidate.role?.code),
-      );
+      ) ?? candidates.find((candidate: any) => isSupervisor(candidate.role));
       targetId = idOf(defaultApprover);
       if (!targetId) throw badRequest('Không có Chánh văn phòng hoặc Lãnh đạo xã để duyệt công việc.');
     }
     const target = await findEligibleUser(actor, targetId);
-    if (!['OFFICE_CHIEF', 'COMMUNE_LEADER'].includes((target as any).role?.code)) {
+    if (!hasOfficeChiefPowers((target as any).role) && (target as any).role?.code !== 'COMMUNE_LEADER') {
       throw badRequest('Department leaders must submit to an OFFICE_CHIEF or COMMUNE_LEADER.');
     }
     return { approverId: targetId, selfApproved: false, openToHigher: false };
@@ -298,7 +305,7 @@ const findHigherLevelApprovers = async (actor: AuthUser) => {
   });
   return users.filter((user: any) => {
     if (String(user._id) === actor.id) return false;
-    if (['OFFICE_CHIEF', 'COMMUNE_LEADER'].includes(user.role?.code)) return true;
+    if (hasOfficeChiefPowers(user.role) || user.role?.code === 'COMMUNE_LEADER') return true;
     return user.role?.code === 'DEPARTMENT_LEADER'
       && actor.department
       && idOf(user.department) === actor.department;
@@ -310,8 +317,9 @@ const canApproveOpenRequest = async (actor: AuthUser, declaration: any) => {
   if (isAdmin(actor)) return false;
   if (!actor.organization || actor.organization !== idOf(declaration.organization)) return false;
   const owner = await userRepository.findPublicById(idOf(declaration.createdBy));
-  if (!owner || Number(actor.role.level) >= Number((owner as any).role?.level)) return false;
-  if (['OFFICE_CHIEF', 'COMMUNE_LEADER'].includes(actor.role.code)) return true;
+  if (!owner || idOf(owner) === actor.id) return false;
+  if (authorityLevel(actor.role) >= Number((owner as any).role?.level)) return false;
+  if (hasOfficeChiefPowers(actor.role) || actor.role.code === 'COMMUNE_LEADER') return true;
   return actor.role.code === 'DEPARTMENT_LEADER'
     && Boolean(actor.department)
     && idOf((owner as any).department) === actor.department;
@@ -322,8 +330,8 @@ const ensureForwardTarget = async (actor: AuthUser, targetId: string) => {
   if (targetId === actor.id) throw badRequest('Cannot forward to yourself.');
   const targetRole = (target as any).role?.code;
 
-  if (isDepartmentLeader(actor) && ['OFFICE_CHIEF', 'COMMUNE_LEADER'].includes(targetRole)) return target;
-  if (actor.role.code === 'OFFICE_CHIEF' && targetRole === 'COMMUNE_LEADER') return target;
+  if (isDepartmentLeader(actor) && (hasOfficeChiefPowers(targetRole) || targetRole === 'COMMUNE_LEADER')) return target;
+  if (hasOfficeChiefPowers(actor.role) && targetRole === 'COMMUNE_LEADER') return target;
   throw forbidden('The selected approver is not a valid higher-level approver.');
 };
 
@@ -332,7 +340,7 @@ const ensureDeclarationAccess = (actor: AuthUser, declaration: any) => {
   if (isAdmin(actor)) return;
   if (idOf(declaration.createdBy) === actor.id || idOf(declaration.approval?.currentApprover) === actor.id) return;
   if (isDepartmentLeader(actor) && actor.department && idOf(declaration.department) === actor.department) return;
-  if (['OFFICE_CHIEF', 'COMMUNE_LEADER'].includes(actor.role.code)) return;
+  if (hasOfficeChiefPowers(actor.role) || actor.role.code === 'COMMUNE_LEADER') return;
   throw forbidden('Access denied.');
 };
 
@@ -485,10 +493,13 @@ const assertCanReschedule = async (
   // Work that already reached the completion stage carries settled KPI, so
   // only a leader may correct its schedule — typically when the specialist
   // did the work on time but declared it late.
-  if (['PENDING_COMPLETION', 'COMPLETED'].includes(status) && isSpecialist(actor)) {
+  const ownerId = idOf(current.createdBy);
+  if (
+    ['PENDING_COMPLETION', 'COMPLETED'].includes(status)
+    && (isSpecialist(actor) || (isSupervisor(actor.role) && ownerId === actor.id))
+  ) {
     throw forbidden('Only a leader can reschedule work that is already completed.');
   }
-  const ownerId = idOf(current.createdBy);
   const organization = idOf(current.organization);
   const policy = await getEffectiveWorkPolicy(organization);
   await ensureNoScheduleOverlap(organization, ownerId, workStartAt, workEndAt, declarationId, session);
@@ -609,13 +620,13 @@ export const listWorkDeclarationsService = async (actor: AuthUser, query: Record
   if (query.status) filter.status = String(query.status);
   if (query.mine === 'true') filter.createdBy = actor.id;
   if (query.pendingForMe === 'true') {
-    const canReviewOpenRequests = isAdmin(actor) || Number(actor.role.level) < 4;
+    const canReviewOpenRequests = isAdmin(actor) || authorityLevel(actor.role) < 4;
     const pendingOr: Record<string, unknown>[] = [{ 'approval.currentApprover': actor.id }];
     if (canReviewOpenRequests) pendingOr.push({ 'approval.openToHigher': true });
     // OFFICE_CHIEF/COMMUNE_LEADER outrank everyone, so they can act on any
     // pending item org-wide even when someone else is the recorded
     // currentApprover (see isElevatedOverride).
-    if (isSelfApprover(actor)) pendingOr.push({ status: { $in: ['PENDING_APPROVAL', 'PENDING_COMPLETION'] } });
+    if (actsOrgWide(actor)) pendingOr.push({ status: { $in: ['PENDING_APPROVAL', 'PENDING_COMPLETION'] } });
     conditions.push({ $or: pendingOr });
   }
   if (query.approvalActionByMe) {

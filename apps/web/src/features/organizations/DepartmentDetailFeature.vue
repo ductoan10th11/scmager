@@ -176,6 +176,7 @@ const getRoleConfig = (code, name) => {
   switch (code) {
     case 'ADMIN':            return { bg: 'bg-rose-100',   text: 'text-rose-700',   border: 'border-rose-200',   label: 'Quản trị hệ thống' }
     case 'OFFICE_CHIEF':     return { bg: 'bg-purple-100', text: 'text-purple-700', border: 'border-purple-200', label: 'Chánh văn phòng' }
+    case 'SUPERVISOR':       return { bg: 'bg-teal-100',   text: 'text-teal-700',   border: 'border-teal-200',   label: 'Chuyên viên giám sát' }
     case 'COMMUNE_LEADER':   return { bg: 'bg-indigo-100', text: 'text-indigo-700', border: 'border-indigo-200', label: 'Lãnh đạo xã' }
     case 'DEPARTMENT_LEADER':return { bg: 'bg-amber-100',  text: 'text-amber-700',  border: 'border-amber-200',  label: 'Trưởng phòng' }
     default:                 return { bg: 'bg-zinc-100',   text: 'text-zinc-700',   border: 'border-zinc-200',   label: name || 'Chuyên viên' }

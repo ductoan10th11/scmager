@@ -656,6 +656,7 @@ test("a pending task is returned but counts toward no total, for anyone", async 
     dated("64b000000000000000000033", "3/TEST", "01/07/2026", pending()),
   ];
   const data = await kpiFor(documents);
+  // A6: tasks carry no point, so the totals below count tasks, not points.
 
   const reviewRows = data.documents.filter((document: any) => document.reviewSection);
   assert.deepEqual(reviewRows.map((row: any) => row.soKyHieu).sort(), ["2/TEST", "3/TEST"]);
@@ -668,9 +669,9 @@ test("a pending task is returned but counts toward no total, for anyone", async 
   assert.equal(data.summary.completedDocuments, 1);
   assert.equal(data.summary.inProgressDocuments, 0);
   assert.equal(data.summary.overdueDocuments, 0);
-  assert.equal(data.summary.totalPoint, 4);
+  assert.equal(data.summary.totalPoint, 0);
   assert.equal(data.summary.pendingPoint, 0);
-  assert.equal(data.summary.projectedPoint, 4);
+  assert.equal(data.summary.projectedPoint, 0);
   assert.equal(data.summary.lateWorkingDays, 0);
   assert.equal(data.summary.reviewDocumentCount, 2);
 
@@ -679,19 +680,19 @@ test("a pending task is returned but counts toward no total, for anyone", async 
   assert.equal(person.completedDocumentCount, 1);
   assert.equal(person.inProgressDocumentCount, 0);
   assert.equal(person.overdueDocumentCount, 0);
-  assert.equal(person.totalPoint, 4);
-  assert.equal(person.monthlyKpi, 4);
+  assert.equal(person.totalPoint, 0);
+  assert.equal(person.monthlyKpi, 0);
   assert.equal(person.pendingPoint, 0);
-  assert.equal(person.projectedPoint, 4);
+  assert.equal(person.projectedPoint, 0);
   assert.equal(person.lateWorkingDays, 0);
   assert.equal(person.reviewDocumentCount, 2);
 
   // The leader's roll-up sees the same: nothing scored, the count carried up.
   const leader = personRow(data, leaderA);
   assert.equal(leader.documentCount, 1);
-  assert.equal(leader.totalPoint, 4);
+  assert.equal(leader.totalPoint, 0);
   assert.equal(leader.pendingPoint, 0);
-  assert.equal(leader.projectedPoint, 4);
+  assert.equal(leader.projectedPoint, 0);
   assert.equal(leader.overdueDocumentCount, 0);
   assert.equal(leader.lateWorkingDays, 0);
   assert.equal(leader.reviewDocumentCount, 2);
@@ -735,7 +736,7 @@ test("rejected, cancelled and restored tasks that are unfinished count as overdu
   for (const status of ["REJECTED", "CANCELLED", "NONE"]) {
     const data = await kpiFor([dated("64b000000000000000000031", "1/TEST", "01/07/2026", pending({ status }))]);
     assert.equal(data.summary.overdueDocuments, 1, status);
-    assert.equal(data.summary.pendingPoint, 4, status);
+    assert.equal(data.summary.pendingPoint, 0, status); // A6: a task carries no point
     assert.equal(data.documents[0].status, "OVERDUE", status);
   }
 });
@@ -889,7 +890,7 @@ test("a sheet whose only tasks are under review still exports both sections", as
   await assert.rejects(parsePerformanceWorkbook(Buffer.from(content)), refusedWith(400));
 });
 
-test("awaiting-score skips documents under review and confirmed ones", () => {
+test("a task is never awaiting a score, whatever its review state (A6)", () => {
   const done = { completed: true, trackLogs: [] };
   const noPoint = (management: Record<string, unknown>) => {
     const document = incoming(management);
@@ -897,13 +898,13 @@ test("awaiting-score skips documents under review and confirmed ones", () => {
     document.statusSync = { ...document.statusSync, ...done };
     return document;
   };
-  assert.equal(isOfficeDocumentAwaitingScore(noPoint({})), true);
-  assert.equal(isOfficeDocumentAwaitingScore(noPoint(pending({ status: "REJECTED" }))), true);
+  assert.equal(isOfficeDocumentAwaitingScore(noPoint({})), false);
+  assert.equal(isOfficeDocumentAwaitingScore(noPoint(pending({ status: "REJECTED" }))), false);
   assert.equal(isOfficeDocumentAwaitingScore(noPoint(pending())), false);
   assert.equal(isOfficeDocumentAwaitingScore(noPoint(pending({ status: "CONFIRMED" }))), false);
 });
 
-test("the awaiting-score notice leaves those documents out of its count", async () => {
+test("the awaiting-score notice counts no task (A6)", async () => {
   const done = { completed: true, trackLogs: [] };
   const noPoint = (id: string, management: Record<string, unknown>) => {
     const document = dated(id, "1/TEST", "25/07/2026", management, done);
@@ -921,7 +922,7 @@ test("the awaiting-score notice leaves those documents out of its count", async 
   try {
     const summary = await notifyDocumentsAwaitingScore();
     assert.equal(summary.scanned, 3);
-    assert.equal(summary.awaiting, 1);
+    assert.equal(summary.awaiting, 0);
   } finally {
     restoreContext();
     restoreRole();
@@ -1024,7 +1025,7 @@ test("a confirmed task leaves every deadline filter and the overdue report", asy
   });
 });
 
-test("the awaiting-score list filter agrees with the notice", async () => {
+test("the awaiting-score list filter agrees with the notice: no task waits for a score (A6)", async () => {
   const done = { completed: true, trackLogs: [] };
   const rows = listFixture().map((document) => {
     document.observation = { ...document.observation, point: null };
@@ -1033,7 +1034,7 @@ test("the awaiting-score list filter agrees with the notice", async () => {
   });
   await withList(rows, async () => {
     const result = (await listOfficeDocumentContexts(chief, { scoreState: "AWAITING_SCORE" })).data as any[];
-    assert.deepEqual(result.map((row) => row.observation.soKyHieu), ["1/TEST"]);
+    assert.deepEqual(result.map((row) => row.observation.soKyHieu), []);
   });
 });
 

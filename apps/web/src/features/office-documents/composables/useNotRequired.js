@@ -1,6 +1,7 @@
 import { ref } from "vue";
+import { isSupervisor, worksAsSpecialist } from "@/lib/roles";
 
-const ORGANIZATION_ROLES = ["ADMIN", "OFFICE_CHIEF", "COMMUNE_LEADER"];
+const ORGANIZATION_ROLES = ["ADMIN", "OFFICE_CHIEF", "SUPERVISOR", "COMMUNE_LEADER"];
 
 export const notRequiredOf = (context) => context?.management?.notRequired ?? null;
 export const notRequiredStatus = (context) => notRequiredOf(context)?.status ?? "NONE";
@@ -24,6 +25,8 @@ export const useNotRequired = ({ user, currentUserId, currentDepartmentId, docum
 
   const canManage = (context) => {
     const role = user.value?.role?.code;
+    // I3: a supervisor never handles its own task.
+    if (isSupervisor(role) && documentOwnerId(context) === currentUserId.value) return false;
     if (ORGANIZATION_ROLES.includes(role)) return true;
     return role === "DEPARTMENT_LEADER"
       && Boolean(currentDepartmentId.value)
@@ -32,7 +35,7 @@ export const useNotRequired = ({ user, currentUserId, currentDepartmentId, docum
 
   const canRequest = (context) =>
     context?.pageType === "incoming"
-    && user.value?.role?.code === "SPECIALIST"
+    && worksAsSpecialist(user.value?.role)
     && documentOwnerId(context) === currentUserId.value
     && !["PENDING", "CONFIRMED"].includes(notRequiredStatus(context))
     && context?.management?.businessCompletion?.completed !== true;

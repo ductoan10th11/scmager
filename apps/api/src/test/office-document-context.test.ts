@@ -94,11 +94,13 @@ test("Office context rejects malformed or oversized observations before persiste
       pageType: "unknown",
     }),
   );
-  assert.throws(() =>
+  // Unknown fields are ignored, not rejected (api-contract 4.1).
+  assert.deepEqual(
     normalizeOfficeDocumentContext({
       ...payload,
       sender: { ...payload.sender, unexpected: true },
-    }),
+    }).observation.sender,
+    payload.sender,
   );
   assert.throws(() =>
     normalizeOfficeDocumentContext({
@@ -123,9 +125,28 @@ test("Office context rejects malformed or oversized observations before persiste
     }).observation.sender,
     { userId: "", fullName: "", department: "" },
   );
-  assert.throws(() =>
-    normalizeOfficeDocumentContext({ ...payload, extra: true }),
+  assert.equal(
+    "extra" in normalizeOfficeDocumentContext({ ...payload, extra: true }).observation,
+    false,
   );
+});
+
+test("Office context keeps the related incoming ID and the publish fields", () => {
+  const { observation } = normalizeOfficeDocumentContext({
+    ...payload,
+    pageType: "outgoing",
+    relatedIncomingDocumentId: "2580048",
+    relatedIncomingSoKyHieu: "",
+    publishedDate: "08/12/2026",
+    documentCategory: "Văn bản mới",
+    signer: "Nguyễn Văn B",
+    capturedAt: "2026-12-09T00:00:00Z",
+  });
+  assert.equal(observation.relatedIncomingDocumentId, "2580048");
+  assert.equal(observation.publishedDate, "08/12/2026");
+  assert.equal(observation.documentCategory, "Văn bản mới");
+  assert.equal(observation.signer, "Nguyễn Văn B");
+  assert.equal("capturedAt" in observation, false);
 });
 
 test("update-only context sync skips missing records without creating them", async () => {
@@ -549,7 +570,7 @@ test("outgoing owner resolution only accepts the drafter and rejects ambiguous n
 });
 
 test("Office context routes expose the endpoint without an environment gate", () => {
-  assert.equal(extensionOfficeDocumentContextRoutes.stack.length, 2);
+  assert.equal(extensionOfficeDocumentContextRoutes.stack.length, 3);
   assert.equal(officeDocumentContextRoutes.stack.length, 17);
   assert.equal(
     extensionOfficeDocumentContextRoutes.stack[0].route?.path,
@@ -557,6 +578,10 @@ test("Office context routes expose the endpoint without an environment gate", ()
   );
   assert.equal(
     extensionOfficeDocumentContextRoutes.stack[1].route?.path,
+    "/incoming-documents/lookup",
+  );
+  assert.equal(
+    extensionOfficeDocumentContextRoutes.stack[2].route?.path,
     "/office-contexts",
   );
   assert.equal(officeDocumentContextRoutes.stack[0].route?.path, "/");
@@ -750,19 +775,20 @@ test("the extension's point, rework count and note are taken from the body as se
   assert.equal(observation.comment, "Đã hoàn thành dự thảo.\n[P=0.8,R=1,GV]");
 });
 
-test("a comment that omits the score or rework count keeps the stored value", async () => {
+test("the latest send decides the score: its point, else the automatic score by documentForm (A5, E2)", async () => {
   const originalFindOne = OfficeDocumentContextModel.findOne;
   const originalFindOneAndUpdate = OfficeDocumentContextModel.findOneAndUpdate;
   const originalUserFind = UserModel.find;
   const originalDepartmentFind = DepartmentModel.find;
   const originalDepartmentFindOne = DepartmentModel.findOne;
   let written: any = null;
+  let previous: any = {
+    observation: { point: 0.8, reworkCount: 1, relatedIncomingSoKyHieu: "105/UBND-VP" },
+    management: { manualScore: 0.8, product: { scoreStatus: "APPROVED", scoreSource: "EOFFICE", proposedPoint: 0.8 } },
+  };
   OfficeDocumentContextModel.findOne = (() => ({
     select: () => ({
-      lean: async () => ({
-        observation: { point: 0.8, reworkCount: 1, relatedIncomingSoKyHieu: "105/UBND-VP" },
-        management: { product: { scoreStatus: "APPROVED", proposedPoint: 0.8 } },
-      }),
+      lean: async () => previous,
     }),
   })) as unknown as typeof OfficeDocumentContextModel.findOne;
   OfficeDocumentContextModel.findOneAndUpdate = (async (_filter: unknown, update: any) => {
@@ -785,21 +811,27 @@ test("a comment that omits the score or rework count keeps the stored value", as
     lean: async () => null,
   })) as unknown as typeof DepartmentModel.findOne;
   try {
+    // point null on the latest send: the automatic score replaces the earlier 0.8.
     await upsertOfficeDocumentContext({
       ...payload,
       pageType: "outgoing",
+      documentForm: "Báo cáo",
       relatedIncomingSoKyHieu: "105/UBND-VP",
       comment: "Sửa lại theo góp ý.\n[GV]",
       point: null,
       reworkCount: 2,
       note: "Sửa lại theo góp ý.",
     });
-    assert.equal(written.observation.point, 0.8);
+    assert.equal(written.observation.point, null);
     assert.equal(written.observation.reworkCount, 2);
-    assert.equal(written["management.product.proposedPoint"], 0.8);
+    assert.equal(written["management.manualScore"], 3);
+    assert.equal(written["management.product.proposedPoint"], 3);
+    assert.equal(written["management.product.scoreSource"], "AUTO_TYPE");
+    assert.equal(written["management.product.scoreBasis"], "DOCUMENT_FORM");
+    assert.equal(written["management.product.scoreForm"], "Báo cáo");
     assert.equal(written["management.product.scoreStatus"], "APPROVED");
-    assert.equal(written["management.product.scoreSource"], "EOFFICE");
 
+    // A point on the send counts at once, and rework 0 is taken as sent.
     await upsertOfficeDocumentContext({
       ...payload,
       pageType: "outgoing",
@@ -808,12 +840,177 @@ test("a comment that omits the score or rework count keeps the stored value", as
       reworkCount: 0,
     });
     assert.equal(written.observation.point, 0.9);
-    assert.equal(written.observation.reworkCount, 1);
+    assert.equal(written.observation.reworkCount, 0);
+    assert.equal(written["management.manualScore"], 0.9);
+    assert.equal(written["management.product.scoreSource"], "EOFFICE");
+    assert.equal(written["management.product.scoreStatus"], "APPROVED");
+
+    // A leader's hand-set score outranks every later send.
+    previous = {
+      observation: { point: 0.9 },
+      management: { manualScore: 7, product: { scoreStatus: "APPROVED", scoreSource: "MANUAL", proposedPoint: 7 } },
+    };
+    await upsertOfficeDocumentContext({ ...payload, pageType: "outgoing", point: 2, reworkCount: 0 });
+    assert.equal(written.observation.point, 2);
+    assert.equal("management.manualScore" in written, false);
+    assert.equal("management.product.scoreSource" in written, false);
   } finally {
     OfficeDocumentContextModel.findOne = originalFindOne;
     OfficeDocumentContextModel.findOneAndUpdate = originalFindOneAndUpdate;
     UserModel.find = originalUserFind;
     DepartmentModel.find = originalDepartmentFind;
     DepartmentModel.findOne = originalDepartmentFindOne;
+  }
+});
+
+const listen = async () => {
+  const server = createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    close: () => new Promise<void>((resolve, reject) =>
+      server.close((error) => (error ? reject(error) : resolve()))),
+  };
+};
+
+const signedHeaders = (rawBody: string, nonce: string) => {
+  const crypto = require("crypto");
+  const timestamp = String(Date.now());
+  return {
+    "Content-Type": "application/json",
+    "X-EWork-Timestamp": timestamp,
+    "X-EWork-Nonce": nonce,
+    "X-EWork-Extension-Id": "abcdefghijklmnopabcdefghijklmnop",
+    "X-EWork-Signature": crypto
+      .createHmac("sha256", "ework-ext-secret-2026-v1")
+      .update(`${timestamp}.${nonce}.${rawBody}`)
+      .digest("hex"),
+  };
+};
+
+test("the signature is checked on the bytes received, on both API mounts", async () => {
+  // Spacing that JSON.stringify of the parsed body would not reproduce.
+  const rawBody = '{ "pageType" : "incoming",  "documentId" : "" }';
+  const { baseUrl, close } = await listen();
+  try {
+    for (const [index, path] of ["/api/extension/office-contexts", "/extension/office-contexts"].entries()) {
+      const response = await fetch(`${baseUrl}${path}`, {
+        method: "POST",
+        headers: signedHeaders(rawBody, `raw-${index}-${Date.now()}`),
+        body: rawBody,
+      });
+      assert.equal(response.status, 200);
+      assert.deepEqual(await response.json(), { data: null, skipped: true, reason: "NO_DOCUMENT_ID" });
+    }
+    const tampered = await fetch(`${baseUrl}/api/extension/office-contexts`, {
+      method: "POST",
+      headers: signedHeaders(rawBody, `raw-tampered-${Date.now()}`),
+      body: rawBody.replace("incoming", "outgoing"),
+    });
+    assert.equal(tampered.status, 401);
+  } finally {
+    await close();
+  }
+});
+
+test("a payload without an eOffice document ID is skipped with a 2xx, of any page type", async () => {
+  const originalFindOne = OfficeDocumentContextModel.findOne;
+  let touched = false;
+  OfficeDocumentContextModel.findOne = (() => {
+    touched = true;
+    throw new Error("must not be called");
+  }) as unknown as typeof OfficeDocumentContextModel.findOne;
+  const { baseUrl, close } = await listen();
+  try {
+    for (const pageType of ["incoming", "outgoing", "outgoing_c2", "outgoing_management"]) {
+      for (const documentId of [undefined, "", "   "]) {
+        const rawBody = JSON.stringify({ ...payload, pageType, documentId });
+        const response = await fetch(`${baseUrl}/api/extension/office-contexts`, {
+          method: "POST",
+          headers: signedHeaders(rawBody, `noid-${pageType}-${String(documentId).length}-${Date.now()}`),
+          body: rawBody,
+        });
+        assert.equal(response.status, 200);
+        assert.equal((await response.json()).reason, "NO_DOCUMENT_ID");
+      }
+    }
+    assert.equal(touched, false);
+  } finally {
+    OfficeDocumentContextModel.findOne = originalFindOne;
+    await close();
+  }
+});
+
+test("incoming lookup answers a boolean by eOffice ID and rejects a missing ID", async () => {
+  const originalExists = OfficeDocumentContextModel.exists;
+  const filters: any[] = [];
+  OfficeDocumentContextModel.exists = (async (filter: any) => {
+    filters.push(filter);
+    return filter.externalDocumentId === "2580048" ? { _id: "x" } : null;
+  }) as unknown as typeof OfficeDocumentContextModel.exists;
+  const { baseUrl, close } = await listen();
+  try {
+    const found = await fetch(`${baseUrl}/api/extension/incoming-documents/lookup?documentId=2580048`);
+    assert.equal(found.status, 200);
+    assert.deepEqual(await found.json(), { data: { exists: true } });
+    const missing = await fetch(`${baseUrl}/extension/incoming-documents/lookup?documentId=999`);
+    assert.equal(missing.status, 200);
+    assert.deepEqual(await missing.json(), { data: { exists: false } });
+    for (const query of ["", "?documentId=", "?soKyHieu=4715/SYT-NVYD", "?documentId=12a"]) {
+      const bad = await fetch(`${baseUrl}/api/extension/incoming-documents/lookup${query}`);
+      assert.equal(bad.status, 400, query);
+    }
+    assert.deepEqual(filters, [
+      { pageType: "incoming", externalDocumentId: "2580048" },
+      { pageType: "incoming", externalDocumentId: "999" },
+    ]);
+  } finally {
+    OfficeDocumentContextModel.exists = originalExists;
+    await close();
+  }
+});
+
+test("an outgoing product links to its incoming task by eOffice ID even without a symbol", async () => {
+  const originalFindOne = OfficeDocumentContextModel.findOne;
+  const originalFindOneAndUpdate = OfficeDocumentContextModel.findOneAndUpdate;
+  const originalUserFind = UserModel.find;
+  const originalDepartmentFind = DepartmentModel.find;
+  let written: any = null;
+  OfficeDocumentContextModel.findOne = (() => ({
+    select: () => ({ lean: async () => ({ observation: {}, management: { product: {} } }) }),
+  })) as unknown as typeof OfficeDocumentContextModel.findOne;
+  OfficeDocumentContextModel.findOneAndUpdate = (async (_filter: unknown, update: any) => {
+    written = update.$set;
+    return { _id: "existing-id" };
+  }) as unknown as typeof OfficeDocumentContextModel.findOneAndUpdate;
+  UserModel.find = (() => ({
+    select: () => ({ limit: () => ({ lean: async () => [] }), lean: async () => [] }),
+    lean: async () => [],
+  })) as unknown as typeof UserModel.find;
+  DepartmentModel.find = (() => ({
+    select: () => ({ lean: async () => [] }),
+    lean: async () => [],
+  })) as unknown as typeof DepartmentModel.find;
+  try {
+    await upsertOfficeDocumentContext({
+      ...payload,
+      pageType: "outgoing",
+      relatedIncomingSoKyHieu: "",
+      relatedIncomingDocumentId: "2580048",
+    });
+    assert.equal(written["management.product.classification"], "PENDING_RELATION");
+    assert.deepEqual(written["management.product.relatedIncomingExternalIds"], ["2580048"]);
+    assert.equal(written.observation.relatedIncomingDocumentId, "2580048");
+
+    await upsertOfficeDocumentContext({ ...payload, pageType: "outgoing", relatedIncomingDocumentId: "" });
+    assert.equal(written["management.product.classification"], "STANDALONE_PRODUCT");
+    assert.equal("management.product.relatedIncomingExternalIds" in written, false);
+  } finally {
+    OfficeDocumentContextModel.findOne = originalFindOne;
+    OfficeDocumentContextModel.findOneAndUpdate = originalFindOneAndUpdate;
+    UserModel.find = originalUserFind;
+    DepartmentModel.find = originalDepartmentFind;
   }
 });

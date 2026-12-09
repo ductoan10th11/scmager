@@ -7,6 +7,7 @@ import { badRequest, forbidden } from '../utils/http-error';
 import { assertSafeKpiWorkbookBuffer } from '../utils/kpi-import-upload';
 import { handSetOfficeDocumentScore } from './office-document-completion.service';
 import { effectiveOfficeDocumentOwnerId } from './office-document-owner.service';
+import { isSupervisor, worksAsSpecialist } from '../utils/roles';
 
 const FIRST_DATA_ROW = 8;
 const REQUIRED_HEADERS: Array<[string, string]> = [
@@ -21,7 +22,10 @@ const REQUIRED_HEADER_MERGES = [
 ];
 const LEGACY_NOTE_MERGE = 'O4:O5';
 const MAX_IMPORT_ROWS = 500;
-const IMPORT_ROLES = new Set(['ADMIN', 'OFFICE_CHIEF', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST']);
+const IMPORT_ROLES = new Set(['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST']);
+// A supervisor importing its own sheet does so as the specialist it is (I3).
+const importsAsSpecialist = (actor: AuthUser, target: any) =>
+  actor.role.code === 'SPECIALIST' || (isSupervisor(actor.role) && String(target?._id ?? '') === actor.id);
 
 type ImportRow = {
   row: number;
@@ -176,7 +180,7 @@ const parseWorkbook = async (buffer: Buffer) => {
 const requireImportPermission = (actor: AuthUser, target: any) => {
   if (!IMPORT_ROLES.has(actor.role.code)) throw forbidden('Vai trò hiện tại không được nhập bảng KPI.');
   if (actor.role.code !== 'ADMIN' && (!actor.organization || String(target.organization ?? '') !== actor.organization)) throw forbidden('Nhân sự không thuộc tổ chức của bạn.');
-  if (actor.role.code === 'SPECIALIST') {
+  if (importsAsSpecialist(actor, target)) {
     if (String(target._id) !== actor.id) throw forbidden('Chuyên viên chỉ được nhập bảng KPI của chính mình.');
     return;
   }
@@ -214,7 +218,7 @@ const refuseRowsOwnedByOtherSpecialist = async (
   rows: ImportRow[],
   contexts: any[],
 ) => {
-  if (actor.role.code !== 'SPECIALIST') return;
+  if (!importsAsSpecialist(actor, target)) return;
   const claimed = rows
     .map((row) => ({ row, document: documentForRow(row, contexts) }))
     .map((entry) => ({ ...entry, ownerId: entry.document ? effectiveOfficeDocumentOwnerId(entry.document) : '' }))
@@ -226,7 +230,7 @@ const refuseRowsOwnedByOtherSpecialist = async (
     .lean();
   const specialists = new Map(
     owners
-      .filter((owner: any) => owner.role?.code === 'SPECIALIST')
+      .filter((owner: any) => worksAsSpecialist(owner.role))
       .map((owner: any) => [String(owner._id), owner.fullName]),
   );
   const errors = claimed

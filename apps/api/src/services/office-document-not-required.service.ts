@@ -23,12 +23,13 @@ import {
   effectiveOfficeDocumentOwnerId,
 } from "./office-document-owner.service";
 import { officeDocumentNotRequiredStatus } from "./office-document-not-required-state.service";
+import { isSupervisor, worksAsSpecialist } from "../utils/roles";
 
 const idOf = (value: any) => String(value?._id ?? value ?? "");
 const actorName = (actor: AuthUser) => actor.fullName || actor.username || "";
 
 // These roles span the organization, so a department with no leader is not stuck.
-const ORGANIZATION_DECIDER_ROLES = ["ADMIN", "OFFICE_CHIEF", "COMMUNE_LEADER"];
+const ORGANIZATION_DECIDER_ROLES = ["ADMIN", "OFFICE_CHIEF", "SUPERVISOR", "COMMUNE_LEADER"];
 const MAX_TEXT_LENGTH = 2_000;
 
 const requiredText = (value: unknown, emptyMessage: string, tooLongMessage: string) => {
@@ -100,6 +101,10 @@ const ownerOf = async (context: any) => effectiveOfficeDocumentOwner(context, {
  * names whoever dispatched it, and that leader may sit in another department.
  */
 export const assertCanManageOfficeDocumentOwner = async (actor: AuthUser, context: any) => {
+  // I3: a supervisor acts as an office chief on other people's documents only.
+  if (isSupervisor(actor.role) && effectiveOfficeDocumentOwnerId(context) === actor.id) {
+    throw forbidden("Chuyên viên giám sát không được tự xử lý văn bản của mình.");
+  }
   if (ORGANIZATION_DECIDER_ROLES.includes(actor.role.code)) return;
   if (actor.role.code !== "DEPARTMENT_LEADER") {
     throw forbidden("Chỉ lãnh đạo mới thực hiện được thao tác này.");
@@ -212,7 +217,7 @@ const runTransition = async (
 };
 
 const planRequest = (actor: AuthUser, context: any, body: Record<string, unknown>, now: Date): Plan => {
-  if (actor.role.code !== "SPECIALIST" || effectiveOfficeDocumentOwnerId(context) !== actor.id) {
+  if (!worksAsSpecialist(actor.role) || effectiveOfficeDocumentOwnerId(context) !== actor.id) {
     throw forbidden("Chỉ chuyên viên đang phụ trách văn bản mới được chuyển lại lãnh đạo.");
   }
   const status = officeDocumentNotRequiredStatus(context);

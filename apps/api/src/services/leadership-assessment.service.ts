@@ -10,7 +10,7 @@ const idOrNull = (value: unknown) => idOf(value) || null;
 const stamp = (value: unknown) => (value instanceof Date ? value.toISOString() : value ?? null);
 
 // Only leaders above department level rate the three PL4 leadership criteria.
-const RATER_ROLES = ['ADMIN', 'OFFICE_CHIEF', 'COMMUNE_LEADER'];
+const RATER_ROLES = ['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER'];
 
 const SCORE_FIELDS = ['fieldResultScore', 'executionScore', 'cohesionScore'] as const;
 export type LeadershipScoreField = (typeof SCORE_FIELDS)[number];

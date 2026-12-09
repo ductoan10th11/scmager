@@ -161,11 +161,12 @@ test("source tasks can only be linked by their assigned owner before completion"
   }, ownerId), (error: any) => error?.statusCode === 409);
 });
 
-test("product drafter owns the result while a linked task supplies its KPI point", () => {
+test("product drafter owns the result and keeps its own point; the linked task supplies none (A6, D1)", () => {
   const sourceOwner = new Types.ObjectId().toString();
   const productOwner = new Types.ObjectId().toString();
   const actorId = new Types.ObjectId().toString();
   const incoming = {
+    pageType: "incoming",
     management: {
       assignment: { userId: sourceOwner },
       manualScore: 5,
@@ -189,7 +190,7 @@ test("product drafter owns the result while a linked task supplies its KPI point
   );
   assert.deepEqual(
     documentResultCompletionValues(incoming, [{ action: "RETURNED" }]),
-    { point: 5, reworkCount: 2 },
+    { point: 0, reworkCount: 2 },
   );
   assert.equal(
     resolveDocumentResultPerformerId(actorId, outgoing, null),
@@ -199,7 +200,7 @@ test("product drafter owns the result while a linked task supplies its KPI point
   assert.equal(effectiveOfficeProductPoint({
     management: { manualScore: 3 },
   }, undefined), 3);
-  assert.equal(effectiveOfficeProductPoint(outgoing, 5), 5);
+  assert.equal(effectiveOfficeProductPoint(outgoing, 5), 0);
   assert.equal(
     performanceDocumentOwnerId({
       management: {

@@ -12,6 +12,7 @@ import {
   officeDocumentNotRequiredStatus,
   officeDocumentStillRequiredClause,
 } from './office-document-not-required-state.service';
+import { worksAsSpecialist } from '../utils/roles';
 
 export const idOf = (value: any) => String(value?._id ?? value ?? '');
 
@@ -86,8 +87,8 @@ export const officeDocumentProjection = (context: any) => {
     // 1. Chuyên viên đang thụ lý:
     // Văn bản đã đến tay chuyên viên (kể cả do Trưởng phòng giao hoặc Chánh văn phòng bypass chuyển thẳng)
     if (
-      workflowAssignee?.roleCode === 'SPECIALIST' ||
-      sync.processing?.primaryAssignee?.roleCode === 'SPECIALIST'
+      worksAsSpecialist(workflowAssignee?.roleCode) ||
+      worksAsSpecialist(sync.processing?.primaryAssignee?.roleCode)
     ) {
       const name = workflowAssignee?.fullName || sync.processing?.primaryAssignee?.fullName || owner.fullName || 'Chuyên viên';
       return {

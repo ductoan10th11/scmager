@@ -7,6 +7,7 @@ import { badRequest, conflict, forbidden, notFound } from '../utils/http-error';
 import { AuditLogModel } from '../models/audit-log.model';
 import DepartmentModel from '../models/department.model';
 import UserModel from '../models/user.model';
+import { authorityLevel } from '../utils/roles';
 
 export type ListDepartmentsQuery = {
   page?: unknown;
@@ -108,7 +109,7 @@ const objectIdOf = (value: unknown) => {
 };
 
 const ensureCanManageDepartments = (actor: AuthUser) => {
-  if (actor.role.level <= 1) return;
+  if (authorityLevel(actor.role) <= 1) return;
   throw forbidden('You cannot manage departments.');
 };
 

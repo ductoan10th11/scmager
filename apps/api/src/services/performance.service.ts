@@ -22,11 +22,12 @@ import {
   isOfficeDocumentNotRequired,
   isOfficeDocumentUnderNotRequiredReview,
 } from './office-document-not-required-state.service';
+import { worksAsSpecialist } from '../utils/roles';
 
 const idOf = (value: any) => String(value?._id ?? value ?? '');
 const isSpecialist = (actor: AuthUser) => actor.role.code === 'SPECIALIST';
 const isDepartmentLeader = (actor: AuthUser) => actor.role.code === 'DEPARTMENT_LEADER';
-const isOrganizationViewer = (actor: AuthUser) => ['ADMIN', 'OFFICE_CHIEF', 'COMMUNE_LEADER'].includes(actor.role.code);
+const isOrganizationViewer = (actor: AuthUser) => ['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER'].includes(actor.role.code);
 
 const parsePeriod = (value: unknown) => {
   if (value === undefined || value === null || value === '') return vietnamPeriodKey(new Date());
@@ -108,7 +109,8 @@ export const performanceOverviewService = async (
   const workDeclarationQuery = WorkDeclarationModel.find({
       ...(actor.organization ? { organization: actor.organization } : isOrganizationViewer(actor) ? {} : { _id: null }),
       createdBy: { $in: [...userIds] },
-      sourceDocument: null,
+      // A6: a task carries no point, so work declared against one is scored on
+      // its own like any other declared work.
       status: { $in: ['APPROVED', 'PENDING_COMPLETION', 'COMPLETED'] },
     })
       .select('createdBy title description workEndAt declaredPoint pointAdjustment completion approval status workSource kpiImport')
@@ -139,7 +141,7 @@ export const performanceOverviewService = async (
     incomingDocument: { $ne: null },
     status: 'APPROVED',
   })
-    .select('outgoingDocument')
+    .select('outgoingDocument incomingDocument')
     .lean();
   if (options.sourceLimit !== null && options.sourceLimit !== undefined) {
     workDeclarationQuery.limit(options.sourceLimit);
@@ -193,12 +195,10 @@ export const performanceOverviewService = async (
           : true;
       if (!appearsInPeriod || !scopeAllows) return null;
 
-      const point = imported?.importKey
-        ? Number(imported.point ?? 0)
-        : effectiveOfficeDocumentPoint(context);
-      const reworkCount = imported?.importKey
-        ? Math.max(0, Number(imported.reworkCount ?? 0) || 0)
-        : effectiveOfficeDocumentReworkCount(context);
+      // A6: a task is a deadline, not a score. It is listed and counted, but its
+      // points are 0; the outgoing documents answering it carry the score.
+      const point = 0;
+      const reworkCount = 0;
       const lateWorkingDays = completed && deadline && completedAt
         ? workingDaysLate(deadline, completedAt)
         : 0;
@@ -217,9 +217,8 @@ export const performanceOverviewService = async (
         deadline,
         point: Number.isFinite(point) ? point : 0,
         reworkCount,
-        creditedPoint: completed && !underReview
-          ? calculateCreditedPoint(Number.isFinite(point) ? point : 0, reworkCount, lateWorkingDays)
-          : 0,
+        creditedPoint: 0,
+        scored: false,
         lateWorkingDays,
         submittedAt: completedAt,
         completedAt,
@@ -303,9 +302,27 @@ export const performanceOverviewService = async (
       };
     })
     .filter(Boolean) as any[];
-  const linkedProductIds = new Set(
-    linkedProductRows.map((link: any) => idOf(link.outgoingDocument)),
+  // D1/J1: a product answering a task is late when the clerk published it after
+  // the task's deadline. Tasks are found by eOffice ID, then by an approved link.
+  const taskByExternalId = new Map<string, any>(
+    sourceContexts.map((context: any) => [String(context.externalDocumentId ?? ''), context]),
   );
+  const taskById = new Map<string, any>(sourceContexts.map((context: any) => [idOf(context._id), context]));
+  const linkedTaskByProduct = new Map<string, string>(
+    linkedProductRows.map((link: any) => [idOf(link.outgoingDocument), idOf(link.incomingDocument)]),
+  );
+  const taskOfProduct = (product: any) => {
+    const ids = [
+      product.observation?.relatedIncomingDocumentId,
+      ...(product.management?.product?.relatedIncomingExternalIds ?? []),
+    ].map((value) => String(value ?? '').trim()).filter(Boolean);
+    for (const id of ids) {
+      const task = taskByExternalId.get(id);
+      if (task) return task;
+    }
+    const linked = linkedTaskByProduct.get(idOf(product._id));
+    return linked ? taskById.get(linked) ?? null : null;
+  };
   const preferredProductByExternalId = new Map<string, string>();
   for (const product of productContexts) {
     const externalId = String(product.externalDocumentId ?? '');
@@ -314,21 +331,21 @@ export const performanceOverviewService = async (
       preferredProductByExternalId.set(externalId, idOf(product));
     }
   }
-  const standaloneProducts = productContexts
+  const productDocuments = productContexts
     .map((product: any) => {
       const productState = product.management?.product ?? {};
-      if (
-        preferredProductByExternalId.get(String(product.externalDocumentId ?? '')) !== idOf(product)
-        ||
-        linkedProductIds.has(idOf(product))
-        || productState.classification === 'LINKED_RESULT'
-      ) return null;
+      // D1: every product counts, linked to a task or not; only a duplicate row of
+      // the same eOffice document is skipped.
+      if (preferredProductByExternalId.get(String(product.externalDocumentId ?? '')) !== idOf(product)) return null;
       const observation = {
         ...(product.observation ?? {}),
         ...(product.management?.overrides ?? {}),
       };
-      const completedAt =
-        parseVietnamDate(observation.createdDate)
+      const publishedAt = product.management?.publication?.published
+        ? parseVietnamDate(product.management.publication.publishedAt)
+        : null;
+      const completedAt = publishedAt
+        ?? parseVietnamDate(observation.createdDate)
         ?? parseVietnamDate(product.observedAt);
       const appearsInPeriod = options.deadlineRange
         ? Boolean(
@@ -343,9 +360,7 @@ export const performanceOverviewService = async (
       const performerResolved = productState.performerStatus === 'RESOLVED'
         && Boolean(owner);
       const scoreApproved = productState.scoreStatus === 'APPROVED';
-      const kpiEligible = productState.classification === 'STANDALONE_PRODUCT'
-        && performerResolved
-        && scoreApproved;
+      const kpiEligible = performerResolved && scoreApproved;
       const point = scoreApproved
         ? effectiveOfficeDocumentPoint(product)
         : Number(
@@ -354,6 +369,15 @@ export const performanceOverviewService = async (
           ?? 0,
         );
       const reworkCount = effectiveOfficeDocumentReworkCount(product);
+      // J1: late only once published, against the deadline of the task it answers;
+      // a product answering no task is on time.
+      const task = taskOfProduct(product);
+      const taskDeadline = task
+        ? parseVietnamDate(task.management?.overrides?.dueDate ?? task.observation?.dueDate, true)
+        : null;
+      const lateWorkingDays = publishedAt && taskDeadline
+        ? workingDaysLate(taskDeadline, publishedAt)
+        : 0;
       return {
         id: idOf(product._id),
         source: 'OFFICE_PRODUCT',
@@ -366,23 +390,25 @@ export const performanceOverviewService = async (
         product: product.pageType === 'outgoing_c2'
           ? 'Sản phẩm C2'
           : 'Sản phẩm',
-        deadline: completedAt,
+        deadline: taskDeadline ?? completedAt,
         point,
         reworkCount,
         creditedPoint: kpiEligible
-          ? calculateCreditedPoint(point, reworkCount, 0)
+          ? calculateCreditedPoint(point, reworkCount, lateWorkingDays)
           : 0,
-        lateWorkingDays: 0,
+        lateWorkingDays,
+        published: Boolean(publishedAt),
+        relatedIncoming: task
+          ? { id: idOf(task._id), soKyHieu: task.management?.overrides?.soKyHieu ?? task.observation?.soKyHieu ?? '' }
+          : null,
         submittedAt: completedAt,
         completedAt,
         completed: true,
-        status: productState.classification === 'PENDING_RELATION'
-          ? 'PENDING_RECONCILIATION'
-          : performerResolved
-            ? scoreApproved
-              ? 'COMPLETED'
-              : 'PENDING_SCORE'
-            : 'UNRESOLVED_PERFORMER',
+        status: performerResolved
+          ? scoreApproved
+            ? 'COMPLETED'
+            : 'PENDING_SCORE'
+          : 'UNRESOLVED_PERFORMER',
         kpiEligible,
         reconciliation: {
           classification: productState.classification ?? 'STANDALONE_PRODUCT',
@@ -424,7 +450,7 @@ export const performanceOverviewService = async (
   const documents = [
     ...incomingDocuments.filter((document) => !document.reviewSection),
     ...externalWork,
-    ...standaloneProducts,
+    ...productDocuments,
   ];
 
   const perUser = new Map(users.map((user: any) => [idOf(user._id), {
@@ -509,7 +535,8 @@ export const performanceOverviewService = async (
       reviewDocumentCount: row.reviewDocumentCount,
     }))
     .sort((left, right) => {
-      const priority = (row: any) => row.user.role?.code === 'SPECIALIST' && row.documentCount > 0 ? 0 : row.documentCount > 0 ? 1 : 2;
+      // A supervisor is ranked as the specialist it is (I3).
+      const priority = (row: any) => worksAsSpecialist(row.user.role?.code) && row.documentCount > 0 ? 0 : row.documentCount > 0 ? 1 : 2;
       return priority(left) - priority(right)
         || right.projectedPoint - left.projectedPoint
         || right.inProgressDocumentCount - left.inProgressDocumentCount
@@ -534,7 +561,7 @@ export const performanceOverviewService = async (
   };
   const departmentTotals = new Map<string, DepartmentTotals>();
   for (const row of assignees) {
-    if (row.user.role?.code !== 'SPECIALIST') continue;
+    if (!worksAsSpecialist(row.user.role?.code)) continue;
     const departmentId = row.user.department?.id;
     if (!departmentId) continue;
     if (!departmentTotals.has(departmentId)) {

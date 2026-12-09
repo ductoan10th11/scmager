@@ -23,6 +23,7 @@ import {
 import { resolveDocumentWorkflow } from "./document-workflow.service";
 import {
   appendOfficeDocumentManagementNote,
+  completeIncomingFromPublishedProducts,
   incomingScoreChanges,
   incomingScoreSourceWrites,
   effectiveOfficeDocumentCompletion,
@@ -68,8 +69,13 @@ import {
   type OfficeDocumentMutationOptions,
 } from "./office-document-mutation.service";
 import { runMutation, type MutationSession } from "../utils/run-mutation";
+import { documentFormScoreTable, scoreByDocumentForm } from "./document-form-score.service";
+import { isSupervisor, worksAsSpecialist } from "../utils/roles";
 
 const PAGE_TYPES = ["incoming", "outgoing", "outgoing_c2"] as const;
+const PRODUCT_PAGE_TYPES = ["outgoing", "outgoing_c2"];
+/** What the extension may send. outgoing_management is not stored as its own record (B4). */
+const INGEST_PAGE_TYPES = [...PAGE_TYPES, "outgoing_management"] as const;
 const RECIPIENT_ROLES = [
   "main",
   "collaborator",
@@ -82,9 +88,19 @@ type Input = Record<string, unknown>;
 const MANAGER_ROLES = new Set([
   "ADMIN",
   "OFFICE_CHIEF",
+  "SUPERVISOR",
   "COMMUNE_LEADER",
   "DEPARTMENT_LEADER",
 ]);
+
+/**
+ * Whether a score the actor sets on a product counts at once. A specialist only
+ * proposes one; so does a supervisor on a product of its own (I3), since a
+ * hand-set score outranks every other (A5).
+ */
+const scoreCountsAtOnce = (actor: AuthUser, productOwnerId: unknown) =>
+  actor.role.code !== "SPECIALIST"
+  && !(isSupervisor(actor.role) && String(productOwnerId ?? "") === actor.id);
 
 const personMatchesActor = (person: any, actor: AuthUser) => {
   const identities = new Set(
@@ -106,7 +122,7 @@ const actorCanReadOfficeDocument = (
   actor: AuthUser,
   directory?: OfficeDocumentOwnerDirectory,
 ) => {
-  if (["ADMIN", "OFFICE_CHIEF", "COMMUNE_LEADER"].includes(actor.role.code)) return true;
+  if (["ADMIN", "OFFICE_CHIEF", "SUPERVISOR", "COMMUNE_LEADER"].includes(actor.role.code)) return true;
 
   const assignment = context.management?.assignment ?? {};
   const processing = context.statusSync?.processing ?? {};
@@ -516,11 +532,6 @@ const normalizeSender = (value: unknown) => {
   if (value === undefined || value === null)
     return { userId: "", fullName: "", department: "" };
   const sender = record(value, "sender");
-  const allowed = new Set(["userId", "fullName", "department"]);
-  for (const key of Object.keys(sender)) {
-    if (!allowed.has(key))
-      throw badRequest(`Unsupported sender field: ${key}.`);
-  }
   return {
     userId: string(sender.userId, "sender.userId", 240),
     fullName: string(sender.fullName, "sender.fullName", 500),
@@ -556,7 +567,8 @@ const loadDispatcherIdentities = async (filter: Record<string, unknown>) => {
     .lean();
   return new Set(
     users
-      .filter((user) => user.role?.code && user.role.code !== "SPECIALIST")
+      // A supervisor receives work as a specialist; it dispatches none (I3).
+      .filter((user) => user.role?.code && !worksAsSpecialist(user.role.code))
       .map((user) => normalizedIdentity(user.username))
       .filter(Boolean),
   );
@@ -745,43 +757,11 @@ export const resolveContextManagementAssignment = async (
 };
 
 export const normalizeOfficeDocumentContext = (payload: unknown) => {
+  // Fields the server does not know are ignored, not rejected: the extension
+  // may ship new fields before the server stores them (api-contract 4.1).
   const body = record(payload, "Request body");
-  const allowed = new Set([
-    "available",
-    "pageType",
-    "title",
-    "documentId",
-    "subject",
-    "soKyHieu",
-    "receivedDate",
-    "dueDate",
-    "documentForm",
-    "priority",
-    "createdDate",
-    "draftingUnit",
-    "draftingUnitId",
-    "draftingUser",
-    "draftingUserId",
-    "senderUser",
-    "senderUserId",
-    "senderDepartment",
-    "sender",
-    "relatedIncomingSoKyHieu",
-    "comment",
-    "point",
-    "reworkCount",
-    "note",
-    "recipients",
-    "timeline",
-    "modalOpen",
-    "url",
-  ]);
-  for (const key of Object.keys(body)) {
-    if (!allowed.has(key))
-      throw badRequest(`Unsupported payload field: ${key}.`);
-  }
   const pageType = string(body.pageType, "pageType", 20, true);
-  if (!PAGE_TYPES.includes(pageType as (typeof PAGE_TYPES)[number]))
+  if (!INGEST_PAGE_TYPES.includes(pageType as (typeof INGEST_PAGE_TYPES)[number]))
     throw badRequest("pageType is invalid.");
   const sourceUrl = string(body.url, "url", 2048, true);
   let sourceHost: string;
@@ -845,6 +825,14 @@ export const normalizeOfficeDocumentContext = (payload: unknown) => {
         "relatedIncomingSoKyHieu",
         500,
       ),
+      relatedIncomingDocumentId: string(
+        body.relatedIncomingDocumentId,
+        "relatedIncomingDocumentId",
+        240,
+      ),
+      publishedDate: string(body.publishedDate, "publishedDate", 100),
+      documentCategory: string(body.documentCategory, "documentCategory", 300),
+      signer: string(body.signer, "signer", 500),
       comment: string(body.comment, "comment", 12000),
       point,
       reworkCount,
@@ -860,11 +848,45 @@ export type OfficeDocumentContextUpsertOptions = {
   createIfMissing?: boolean;
 };
 
+/**
+ * A product's score (A5): a leader's hand-set score wins; otherwise the point
+ * of this send when it has one (EOFFICE); otherwise the automatic score from
+ * the organization's table by documentForm (AUTO_TYPE).
+ */
+export const productScoring = async (
+  previous: any,
+  observation: { point: number | null; documentForm: string; subject: string },
+  organizationId: unknown,
+) => {
+  const management = previous?.management ?? {};
+  const handSet = management.product?.scoreSource === "MANUAL" || Boolean(management.scoreEditedAt);
+  if (handSet && management.manualScore !== null && management.manualScore !== undefined) {
+    return { manual: true as const, point: Number(management.manualScore), source: "MANUAL", basis: "", form: "" };
+  }
+  if (observation.point !== null) {
+    return { manual: false as const, point: observation.point, source: "EOFFICE", basis: "", form: "" };
+  }
+  const scored = scoreByDocumentForm(
+    await documentFormScoreTable(organizationId ?? previous?.organizationId),
+    observation.documentForm,
+    observation.subject,
+  );
+  return {
+    manual: false as const,
+    point: scored.point,
+    source: "AUTO_TYPE",
+    basis: scored.basis,
+    form: scored.matchedForm ?? "",
+  };
+};
+
 export const upsertOfficeDocumentContext = async (
   payload: unknown,
   options: OfficeDocumentContextUpsertOptions = {},
 ) => {
   const normalized = normalizeOfficeDocumentContext(payload);
+  if (normalized.pageType === "outgoing_management")
+    throw badRequest("outgoing_management is received through the publication handler.");
   // A task without a due date cannot be measured for lateness, so eOffice
   // ingest never stores one. The observation is dropped whole: an existing
   // record keeps the due date it already has, because a single sync that
@@ -883,19 +905,21 @@ export const upsertOfficeDocumentContext = async (
       externalDocumentId: normalized.externalDocumentId,
     };
   }
+  const isProduct = normalized.pageType !== "incoming";
+  // One eOffice document is one product, whichever outgoing screen sent it:
+  // a draft seen on "Dự thảo C2" and later on "Văn bản đi", or a product the
+  // publication created as "outgoing", must not be counted twice.
   const filter = {
     sourceHost: normalized.sourceHost,
-    pageType: normalized.pageType,
+    pageType: isProduct ? { $in: PRODUCT_PAGE_TYPES } : normalized.pageType,
     externalDocumentId: normalized.externalDocumentId,
   };
+  const { pageType: _storedPageTypeKept, ...observedFields } = normalized;
   const previous = await OfficeDocumentContextModel.findOne(filter)
-    .select("management.assignment management.assignmentMode management.product management.manualScore management.overrides management.updatedBy management.notRequired.status management.notRequired.history management.businessCompletion.completed management.scoreComplaint.status observation.point observation.reworkCount observation.relatedIncomingSoKyHieu")
+    .select("management.assignment management.assignmentMode management.product management.manualScore management.scoreEditedAt management.overrides management.updatedBy management.notRequired.status management.notRequired.history management.businessCompletion.completed management.scoreComplaint.status observation.point observation.reworkCount observation.relatedIncomingSoKyHieu")
     .lean();
-  // A body only carries what this round declares: a rework-only round sends
-  // point null, a score-only round sends rework 0. Neither means the omitted
-  // value was withdrawn, so a score recorded earlier survives the later body.
-  normalized.observation.point ??= previous?.observation?.point ?? null;
-  normalized.observation.reworkCount ||= previous?.observation?.reworkCount ?? 0;
+  // A5/E2: the latest send wins, including point null (then the automatic
+  // score applies) and rework count 0. Earlier sends are not carried forward.
 
   // Every outgoing product is recorded, including a standalone one with neither
   // a score nor a rework count. The earlier STANDALONE_WITHOUT_SCORE_OR_REWORK
@@ -921,31 +945,44 @@ export const upsertOfficeDocumentContext = async (
       : null)
     : await resolveContextManagementAssignment(normalized, tenant.organizationId);
   const observedAt = new Date();
-  const isProduct = normalized.pageType !== "incoming";
   const previousProduct = previous?.management?.product ?? {};
-  const proposedPoint = normalized.observation.point;
-  const sameApprovedPoint =
-    previousProduct.scoreStatus === "APPROVED"
-    && previousProduct.proposedPoint === proposedPoint;
+  const scoring = isProduct
+    ? await productScoring(previous, normalized.observation, tenant.organizationId)
+    : null;
+  // The related incoming task is matched by its eOffice ID; the symbol is only
+  // a fallback for display and for payloads that carry no ID.
+  const relatedIncomingId = normalized.observation.relatedIncomingDocumentId;
+  const hasRelatedIncoming = Boolean(
+    relatedIncomingId || normalized.observation.relatedIncomingSoKyHieu,
+  );
   const productState = isProduct
     ? {
         "management.product.classification":
           previousProduct.classification === "LINKED_RESULT"
             ? "LINKED_RESULT"
-            : normalized.observation.relatedIncomingSoKyHieu
+            : hasRelatedIncoming
               ? "PENDING_RELATION"
               : "STANDALONE_PRODUCT",
+        ...(relatedIncomingId
+          ? { "management.product.relatedIncomingExternalIds": [relatedIncomingId] }
+          : {}),
         "management.product.performerStatus": assignment
           ? "RESOLVED"
           : "UNRESOLVED",
-        "management.product.scoreStatus":
-          previousProduct.classification === "LINKED_RESULT"
-            ? "NOT_APPLICABLE"
-            : sameApprovedPoint
-              ? "APPROVED"
-              : "PENDING",
-        "management.product.scoreSource": proposedPoint === null ? "NONE" : "EOFFICE",
-        "management.product.proposedPoint": proposedPoint,
+        ...(scoring?.manual
+          ? {}
+          : {
+              "management.manualScore": scoring!.point,
+              "management.product.proposedPoint": scoring!.point,
+              "management.product.scoreSource": scoring!.source,
+              "management.product.scoreBasis": scoring!.basis,
+              "management.product.scoreForm": scoring!.form,
+              // A4/E1: an eOffice or automatic score counts at once, no approval step.
+              // D1: a product linked to its task is scored like any other.
+              "management.product.scoreStatus": "APPROVED",
+              "management.product.approvedBy": null,
+              "management.product.approvedAt": observedAt,
+            }),
         "management.product.lastReconciledAt": observedAt,
         "management.product.lastError": "",
       }
@@ -955,7 +992,8 @@ export const upsertOfficeDocumentContext = async (
       filter,
       {
         $set: {
-          ...normalized,
+          // A product keeps the page type it was first stored with.
+          ...(isProduct ? observedFields : normalized),
           ...(tenant.organizationId ? {
             organizationId: tenant.organizationId,
             tenantResolution: tenant.resolution,
@@ -995,9 +1033,15 @@ export const upsertOfficeDocumentContext = async (
           },
         )
       : null;
+  // A task whose answer was already published is complete on arrival (B4).
+  const publishedAnswer = (stored: any) =>
+    normalized.pageType === "incoming"
+      ? completeIncomingFromPublishedProducts(stored?.toObject?.() ?? stored)
+      : null;
   const existing = await update();
   if (existing) {
     await sourceNoteRule(existing._id, (existing as any).organizationId ?? tenant.organizationId, previous);
+    await publishedAnswer(existing);
     return {
       data: {
         id: String(existing._id),
@@ -1025,45 +1069,36 @@ export const upsertOfficeDocumentContext = async (
       ...normalized,
       organizationId: tenant.organizationId,
       tenantResolution: tenant.resolution,
-      ...(assignment
+      ...(assignment || isProduct
         ? {
             management: {
-              assignment,
+              ...(assignment ? { assignment } : {}),
               ...(isProduct
                 ? {
+                    manualScore: scoring!.point,
                     product: {
-                      classification: normalized.observation.relatedIncomingSoKyHieu
+                      classification: hasRelatedIncoming
                         ? "PENDING_RELATION"
                         : "STANDALONE_PRODUCT",
-                      performerStatus: "RESOLVED",
-                      scoreStatus: "PENDING",
-                      scoreSource: proposedPoint === null ? "NONE" : "EOFFICE",
-                      proposedPoint,
+                      relatedIncomingExternalIds: relatedIncomingId ? [relatedIncomingId] : [],
+                      performerStatus: assignment ? "RESOLVED" : "UNRESOLVED",
+                      scoreStatus: "APPROVED",
+                      scoreSource: scoring!.source,
+                      scoreBasis: scoring!.basis,
+                      scoreForm: scoring!.form,
+                      proposedPoint: scoring!.point,
+                      approvedAt: observedAt,
                       lastReconciledAt: observedAt,
                     },
                   }
                 : {}),
             },
           }
-        : isProduct
-          ? {
-              management: {
-                product: {
-                  classification: normalized.observation.relatedIncomingSoKyHieu
-                    ? "PENDING_RELATION"
-                    : "STANDALONE_PRODUCT",
-                  performerStatus: "UNRESOLVED",
-                  scoreStatus: "PENDING",
-                  scoreSource: proposedPoint === null ? "NONE" : "EOFFICE",
-                  proposedPoint,
-                  lastReconciledAt: observedAt,
-                },
-              },
-            }
-          : {}),
+        : {}),
       observedAt,
     });
     await sourceNoteRule(created._id, tenant.organizationId, null);
+    await publishedAnswer(created);
     return {
       data: {
         id: String(created._id),
@@ -1674,13 +1709,24 @@ export const listOfficeDocumentContexts = async (
         .filter(Boolean),
     ),
   ];
-  const linkedIncoming = relatedIncomingSymbols.length
+  const relatedIncomingIds = [
+    ...new Set(
+      allItems
+        .filter((context: any) => context.pageType !== "incoming")
+        .map((context: any) => String(context.observation?.relatedIncomingDocumentId ?? "").trim())
+        .filter(Boolean),
+    ),
+  ];
+  const linkedIncoming = relatedIncomingSymbols.length || relatedIncomingIds.length
     ? await OfficeDocumentContextModel.find({
         pageType: "incoming",
         ...(actor.role.code !== "ADMIN"
           ? { organizationId: actor.organization }
           : {}),
-        normalizedSoKyHieu: { $in: relatedIncomingSymbols },
+        $or: [
+          ...(relatedIncomingSymbols.length ? [{ normalizedSoKyHieu: { $in: relatedIncomingSymbols } }] : []),
+          ...(relatedIncomingIds.length ? [{ externalDocumentId: { $in: relatedIncomingIds } }] : []),
+        ],
       })
         .select("-observation.recipients")
         .lean()
@@ -1689,27 +1735,24 @@ export const listOfficeDocumentContexts = async (
   // deadline. Keeping the task's id and deadline alongside its point lets a
   // product show whether it was late and lets the UI jump between the two.
   const incomingByKey = new Map(
-    linkedIncoming.map((context: any) => {
+    linkedIncoming.flatMap((context: any) => {
       const symbol = String(
         context.management?.overrides?.soKyHieu ??
           context.observation?.soKyHieu ??
           "",
       ).trim();
-      const score =
-        context.management?.manualScore ??
-        context.management?.overrides?.point ??
-        context.observation?.point ??
-        null;
+      const score = null; // A6: a task carries no point.
       const tracking = trackingFor(context);
+      const entry = {
+        id: String(context._id),
+        soKyHieu: symbol,
+        score,
+        dueAt: tracking.dueAt,
+        deadlineStatus: tracking.deadlineStatus,
+      };
       return [
-        `${context.organizationId ?? ""}|${normalizeOfficeDocumentSymbol(symbol)}`,
-        {
-          id: String(context._id),
-          soKyHieu: symbol,
-          score,
-          dueAt: tracking.dueAt,
-          deadlineStatus: tracking.deadlineStatus,
-        },
+        [`${context.organizationId ?? ""}|${normalizeOfficeDocumentSymbol(symbol)}`, entry] as const,
+        [`${context.organizationId ?? ""}|id:${context.externalDocumentId}`, entry] as const,
       ];
     }),
   );
@@ -1722,12 +1765,13 @@ export const listOfficeDocumentContexts = async (
         context.management?.overrides?.soKyHieu ?? context.observation?.soKyHieu ?? "",
       ))
       .filter(Boolean);
-    if (taskSymbols.length) {
+    // Every task has an eOffice ID, so products may match it even without a symbol.
+    if (taskSymbols.length || allItems.length) {
       const products = await OfficeDocumentContextModel.find({
         pageType: { $in: ["outgoing", "outgoing_c2"] },
         ...(actor.role.code !== "ADMIN" ? { organizationId: actor.organization } : {}),
       })
-        .select("_id externalDocumentId organizationId observation.soKyHieu observation.relatedIncomingSoKyHieu observation.subject observation.createdDate observedAt management.overrides")
+        .select("_id externalDocumentId organizationId observation.soKyHieu observation.relatedIncomingSoKyHieu observation.relatedIncomingDocumentId observation.subject observation.createdDate observedAt management.overrides")
         .lean();
       for (const product of products as any[]) {
         const relatedSymbol = normalizeOfficeDocumentSymbol(
@@ -1735,8 +1779,11 @@ export const listOfficeDocumentContexts = async (
             ?? product.observation?.relatedIncomingSoKyHieu
             ?? "",
         );
-        if (!relatedSymbol) continue;
-        const key = `${product.organizationId ?? ""}|${relatedSymbol}`;
+        const relatedId = String(product.observation?.relatedIncomingDocumentId ?? "").trim();
+        if (!relatedSymbol && !relatedId) continue;
+        const key = relatedId
+          ? `${product.organizationId ?? ""}|id:${relatedId}`
+          : `${product.organizationId ?? ""}|${relatedSymbol}`;
         if (outgoingByIncomingSymbol.has(key)) continue;
         outgoingByIncomingSymbol.set(key, {
           id: String(product._id),
@@ -1762,28 +1809,32 @@ export const listOfficeDocumentContexts = async (
           context.observation?.relatedIncomingSoKyHieu ??
           "",
       ).trim();
-      const related = relatedSymbol
-        ? incomingByKey.get(
-          `${context.organizationId ?? ""}|${normalizeOfficeDocumentSymbol(relatedSymbol)}`,
-        )
-        : undefined;
-      const relatedPoint = related?.score;
-      tracking.score = effectiveOfficeProductPoint(context, relatedPoint);
-      // A product may inherit its point from the incoming document it answers,
-      // so "awaiting a score" has to account for that inherited value too.
-      const inherited = relatedPoint === null || relatedPoint === undefined ? null : Number(relatedPoint);
-      const inheritedScore = inherited !== null && Number.isFinite(inherited) && inherited >= 0 ? inherited : null;
-      tracking.rawScore = inheritedScore ?? tracking.rawScore;
-      tracking.awaitingScore = tracking.awaitingScore && tracking.rawScore === null;
+      // The eOffice ID decides the match; the symbol is only the fallback.
+      const relatedId = String(context.observation?.relatedIncomingDocumentId ?? "").trim();
+      const related = (relatedId
+        ? incomingByKey.get(`${context.organizationId ?? ""}|id:${relatedId}`)
+        : undefined)
+        ?? (relatedSymbol
+          ? incomingByKey.get(
+            `${context.organizationId ?? ""}|${normalizeOfficeDocumentSymbol(relatedSymbol)}`,
+          )
+          : undefined);
+      // D1: a product carries its own point; it inherits nothing from its task.
+      tracking.score = effectiveOfficeProductPoint(context);
       // A product IS the finished work, so it is never "still within deadline" —
       // it was either delivered on time or late, measured by the deadline of the
-      // task it answers against the day the product was drafted.
+      // task it answers against the day the clerk published it (J1), or the day
+      // it was drafted while it is not published yet.
       if (related) {
         tracking.relatedIncoming = { id: related.id, soKyHieu: related.soKyHieu };
         if (!tracking.dueAt) tracking.dueAt = related.dueAt;
-        const deliveredAt = parseDocumentDate(
-          context.management?.overrides?.createdDate ?? context.observation?.createdDate,
-        ) ?? (context.observedAt ? new Date(context.observedAt) : null);
+        const publication = context.management?.publication;
+        const deliveredAt = (publication?.published && publication.publishedAt
+          ? new Date(publication.publishedAt)
+          : null)
+          ?? parseDocumentDate(
+            context.management?.overrides?.createdDate ?? context.observation?.createdDate,
+          ) ?? (context.observedAt ? new Date(context.observedAt) : null);
         tracking.deadlineStatus = related.dueAt && deliveredAt
           ? (deliveredAt <= related.dueAt ? "DONE_ON_TIME" : "DONE_LATE")
           : "NO_DEADLINE";
@@ -1797,9 +1848,10 @@ export const listOfficeDocumentContexts = async (
       const symbol = normalizeOfficeDocumentSymbol(
         context.management?.overrides?.soKyHieu ?? context.observation?.soKyHieu ?? "",
       );
-      const product = symbol
-        ? outgoingByIncomingSymbol.get(`${context.organizationId ?? ""}|${symbol}`)
-        : undefined;
+      const product = outgoingByIncomingSymbol.get(`${context.organizationId ?? ""}|id:${context.externalDocumentId}`)
+        ?? (symbol
+          ? outgoingByIncomingSymbol.get(`${context.organizationId ?? ""}|${symbol}`)
+          : undefined);
       if (product) {
         tracking.relatedProduct = {
           id: product.id,
@@ -2363,15 +2415,15 @@ export const createManagedOfficeDocumentContext = async (
         "Manual tasks require a due date, assigned department, and assigned user.",
       );
     }
-    if (manualScore === null || manualScore === undefined) {
-      throw badRequest("Manual tasks require a non-negative score.");
-    }
+    // A6: a task carries no point; a score sent with it is dropped.
+    void manualScore;
+    delete management["management.manualScore"];
   }
   const completed = pageType !== "incoming" || completedInput === true;
   const now = new Date();
   if (pageType !== "incoming") {
     const proposedPoint = Number(management["management.manualScore"]);
-    const managerApproved = actor.role.code !== "SPECIALIST";
+    const managerApproved = scoreCountsAtOnce(actor, management["management.assignment.userId"]);
     management["management.product.classification"] =
       normalized.observation.relatedIncomingSoKyHieu
         ? "PENDING_RELATION"
@@ -2600,14 +2652,8 @@ const planManagedOfficeDocumentUpdate = async (
   if (assignmentEdit.assignmentMode) {
     management["management.assignmentMode"] = assignmentEdit.assignmentMode;
   }
-  if (context.pageType === "incoming") {
-    const score = management["management.manualScore"];
-    Object.assign(management, incomingScoreSourceWrites(context, score));
-    if (incomingScoreChanges(context, score)) {
-      management["management.scoreEditedBy"] = actor.id;
-      management["management.scoreEditedAt"] = new Date();
-    }
-  }
+  // A6: a task carries no point. The edit form may still post one; it is dropped.
+  if (context.pageType === "incoming") delete management["management.manualScore"];
   // A task without a due date cannot be measured for lateness, so an edit is
   // never allowed to leave it empty. Automatic ingest from eOffice is a
   // different path and stays untouched — that source is not ours to control.
@@ -2647,7 +2693,10 @@ const planManagedOfficeDocumentUpdate = async (
       && Object.prototype.hasOwnProperty.call(managementInput, "manualScore");
     if (hasScoreChange) {
       const proposedPoint = management["management.manualScore"];
-      const managerApproved = actor.role.code !== "SPECIALIST";
+      const managerApproved = scoreCountsAtOnce(
+        actor,
+        management["management.assignment.userId"] ?? context.management?.assignment?.userId,
+      );
       management["management.product.proposedPoint"] = proposedPoint;
       management["management.product.scoreStatus"] = proposedPoint == null
         ? "PENDING"
@@ -2662,6 +2711,32 @@ const planManagedOfficeDocumentUpdate = async (
         ? new Date()
         : null;
       if (!managerApproved) management["management.manualScore"] = null;
+      if (managerApproved && proposedPoint == null) {
+        // A5: clearing the hand-set score hands the product back to the latest
+        // eOffice point, else the organization's table; it counts at once (A4).
+        const observation = { ...(context.observation ?? {}), ...(context.management?.overrides ?? {}) };
+        const scoring = await productScoring(
+          { organizationId: context.organizationId, management: {} },
+          {
+            point: context.observation?.point ?? null,
+            documentForm: String(observation.documentForm ?? ""),
+            subject: String(observation.subject ?? ""),
+          },
+          context.organizationId,
+        );
+        Object.assign(management, {
+          "management.manualScore": scoring.point,
+          "management.product.proposedPoint": scoring.point,
+          "management.product.scoreStatus": "APPROVED",
+          "management.product.scoreSource": scoring.source,
+          "management.product.scoreBasis": scoring.basis,
+          "management.product.scoreForm": scoring.form,
+          "management.product.approvedBy": null,
+          "management.product.approvedAt": new Date(),
+          "management.scoreEditedBy": null,
+          "management.scoreEditedAt": null,
+        });
+      }
     }
     const hasAssignmentChange = managementInput
       && typeof managementInput === "object"
@@ -2728,7 +2803,9 @@ const planManagedOfficeDocumentUpdate = async (
   const changedFields = Object.keys(input).flatMap((field) =>
     field === "management" && managementInput && typeof managementInput === "object" && !Array.isArray(managementInput)
       ? Object.keys(managementInput).map((key) => `management.${key}`)
-      : [field]);
+      : [field])
+    // A6: a score posted with a task is dropped, so it is no change either.
+    .filter((path) => !(context.pageType === "incoming" && path === "management.manualScore"));
   return {
     context: context as any,
     set,
@@ -2952,4 +3029,15 @@ export const deleteManagedOfficeDocumentContext = async (
   const deleted = await OfficeDocumentContextModel.findByIdAndDelete(id).lean();
   if (!deleted) throw notFound("Office document context was not found.");
   return { data: { id, deleted: true } };
+};
+
+/**
+ * Whether an incoming document with this eOffice ID has reached the server.
+ * Unauthenticated (the extension popup calls it), so it answers only a boolean.
+ */
+export const lookupIncomingDocument = async (documentId: unknown) => {
+  const id = typeof documentId === "string" ? documentId.trim() : "";
+  if (!/^\d{1,40}$/.test(id)) throw badRequest("documentId is required and must contain only digits.");
+  const exists = await OfficeDocumentContextModel.exists({ pageType: "incoming", externalDocumentId: id });
+  return { data: { exists: Boolean(exists) } };
 };

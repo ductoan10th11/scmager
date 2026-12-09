@@ -7,6 +7,7 @@ import { Textarea } from '@/components/ui/textarea'
 import SlidingTabs from '@/components/ui/sliding-tabs/SlidingTabs.vue'
 import { http } from '@/shared/api/http'
 import { useAuth } from '@/features/auth/composables/useAuth'
+import { authorityLevel } from '@/lib/roles'
 
 const { user, loadMe, login, logout } = useAuth()
 const activeTab = ref('overview')
@@ -26,7 +27,7 @@ const task = ref({ title: '', description: '', workStartAt: '', workEndAt: '', d
 const loadingDots = ref(Array.from({ length: 9 }, () => false))
 let loadingDotsTimer = null
 
-const canApprove = computed(() => Number(user.value?.role?.level ?? 99) <= 3 && user.value?.role?.code !== 'SPECIALIST')
+const canApprove = computed(() => authorityLevel(user.value?.role) <= 3 && user.value?.role?.code !== 'SPECIALIST')
 const overview = computed(() => payload.value?.data ?? {})
 const taskSummary = computed(() => overview.value.tasks?.summary ?? {})
 const documentSummary = computed(() => overview.value.ingestDocuments?.summary ?? {})

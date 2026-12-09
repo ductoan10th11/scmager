@@ -36,6 +36,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import ReviewDocumentsCard from './components/ReviewDocumentsCard.vue'
 import { PerformanceService } from './services/performance.service'
 import { useAuth } from '@/features/auth/composables/useAuth'
+import { worksAsSpecialist } from '@/lib/roles'
 
 const { user } = useAuth()
 const loading = ref(false)
@@ -74,7 +75,7 @@ const sortedAssignees = computed(() => {
     if (assigneeSort.value === 'active') return right.inProgressDocumentCount - left.inProgressDocumentCount || right.pendingPoint - left.pendingPoint || byName()
     if (assigneeSort.value === 'overdue') return right.overdueDocumentCount - left.overdueDocumentCount || right.inProgressDocumentCount - left.inProgressDocumentCount || byName()
 
-    const priority = (row) => (row.user.role?.code === 'SPECIALIST' && row.documentCount > 0 ? 0 : row.documentCount > 0 ? 1 : 2)
+    const priority = (row) => (worksAsSpecialist(row.user.role) && row.documentCount > 0 ? 0 : row.documentCount > 0 ? 1 : 2)
     return (
       priority(left) - priority(right) ||
       right.projectedPoint - left.projectedPoint ||
@@ -179,6 +180,8 @@ const getRoleBadge = (code, name) => {
       return { bg: 'bg-rose-50 text-rose-700 border-rose-200', label: 'Quản trị hệ thống' }
     case 'OFFICE_CHIEF':
       return { bg: 'bg-purple-50 text-purple-700 border-purple-200', label: 'Chánh văn phòng' }
+    case 'SUPERVISOR':
+      return { bg: 'bg-teal-50 text-teal-700 border-teal-200', label: 'Chuyên viên giám sát' }
     case 'COMMUNE_LEADER':
       return { bg: 'bg-indigo-50 text-indigo-700 border-indigo-200', label: 'Lãnh đạo xã' }
     case 'DEPARTMENT_LEADER':
@@ -319,7 +322,7 @@ const LEADERSHIP_CRITERIA = [
   { key: 'executionScore', label: 'đ) Khả năng tổ chức triển khai thực hiện nhiệm vụ' },
   { key: 'cohesionScore', label: 'e) Năng lực tập hợp, đoàn kết công chức thuộc phạm vi quản lý' },
 ]
-const canRateLeadership = computed(() => ['ADMIN', 'OFFICE_CHIEF', 'COMMUNE_LEADER'].includes(user.value?.role?.code))
+const canRateLeadership = computed(() => ['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER'].includes(user.value?.role?.code))
 const leadershipDialogOpen = ref(false)
 const leadershipTarget = ref(null)
 const leadershipSaving = ref(false)

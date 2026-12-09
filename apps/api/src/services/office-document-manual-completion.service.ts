@@ -74,16 +74,8 @@ const parseReworkCount = (value: unknown) => {
  * out keeps what the task already has. Both also live outside the completion, so
  * undoing it does not lose what the leader entered.
  */
-const scoringWrites = (actor: AuthUser, context: any, score: number | null, reworkCount: number | null, now: Date) => ({
-  ...(score === null
-    ? {}
-    : {
-        "management.manualScore": score,
-        ...incomingScoreSourceWrites(context, score),
-        ...(incomingScoreChanges(context, score)
-          ? { "management.scoreEditedBy": actor.id, "management.scoreEditedAt": now }
-          : {}),
-      }),
+const scoringWrites = (_actor: AuthUser, context: any, _score: number | null, reworkCount: number | null, _now: Date) => ({
+  // A6: a task carries no point, so a score sent with a manual completion is dropped.
   ...(reworkCount === null
     ? {}
     : {

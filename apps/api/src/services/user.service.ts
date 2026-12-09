@@ -6,6 +6,7 @@ import { userRepository } from '../repositories/user.repository';
 import { AuthUser } from '../types/auth';
 import { badRequest, conflict, forbidden, notFound } from '../utils/http-error';
 import { hashPassword, verifyPassword } from '../utils/password';
+import { isSupervisor } from '../utils/roles';
 import { AuditLogModel } from '../models/audit-log.model';
 import type { McpGrantRevokeReason } from '../models/mcp-grant.model';
 import { runMutation, type MutationSession } from '../utils/run-mutation';
@@ -58,6 +59,8 @@ const DEFAULT_ROLES = [
   { code: 'COMMUNE_LEADER', name: 'Lãnh đạo UBND xã', level: 2, permissions: [] },
   { code: 'DEPARTMENT_LEADER', name: 'Lãnh đạo phòng', level: 3, permissions: [] },
   { code: 'SPECIALIST', name: 'Chuyên viên', level: 4, permissions: [] },
+  // A specialist by level (I3); acts as an office chief (I2): see utils/roles.ts.
+  { code: 'SUPERVISOR', name: 'Chuyên viên giám sát', level: 4, permissions: [] },
 ] as const;
 
 const parsePagination = (query: ListUsersQuery) => {
@@ -203,8 +206,14 @@ const canManageUser = (actor: AuthUser, target: any) => {
   return actor.role.level < getRoleLevel(target);
 };
 
+// I2: a supervisor reads the people of its organization (to assign work), but
+// manages none of them. The organization itself is checked by the callers.
+const canReadUser = (actor: AuthUser, target: any) =>
+  isSelf(actor, target) || canManageUser(actor, target)
+  || (isSupervisor(actor.role.code) && target?.role?.code !== 'ADMIN');
+
 const ensureCanReadUser = (actor: AuthUser, target: any) => {
-  if (isSelf(actor, target) || canManageUser(actor, target)) return;
+  if (canReadUser(actor, target)) return;
   throw forbidden('You cannot access this user.');
 };
 
@@ -213,9 +222,15 @@ const ensureCanManageUser = (actor: AuthUser, target: any) => {
   throw forbidden('You cannot manage a user with equal or higher role level.');
 };
 
-const ensureCanAssignRole = (actor: AuthUser, role: any) => {
+const ensureCanAssignRole = (actor: AuthUser, role: any, previousRoleCode: string | null = null) => {
   if (String(role.code) === 'ADMIN') {
     throw conflict('Only the default system admin can use ADMIN role.');
+  }
+  // I4: only ADMIN gives or takes the supervisor role.
+  const changesSupervisor = String(role.code) !== String(previousRoleCode ?? '')
+    && (isSupervisor(String(role.code)) || isSupervisor(String(previousRoleCode ?? '')));
+  if (changesSupervisor && actor.role.code !== 'ADMIN') {
+    throw forbidden('Chỉ quản trị hệ thống được gán hoặc gỡ vai trò Chuyên viên giám sát.');
   }
   if (['ADMIN', 'COMMUNE_LEADER', 'OFFICE_CHIEF'].includes(actor.role.code)) {
     return;
@@ -414,7 +429,7 @@ export const userService = {
     ]);
     const visibleItems = actor.role.level === 0
       ? items
-      : items.filter((item: any) => isSelf(actor, item) || canManageUser(actor, item));
+      : items.filter((item: any) => canReadUser(actor, item));
     const data = sanitizeUsers(visibleItems);
 
     return {
@@ -499,7 +514,7 @@ export const userService = {
 
     if (payload.role !== undefined || payload.roleCode !== undefined) {
       const role = await resolveRole(payload);
-      ensureCanAssignRole(actor, role);
+      ensureCanAssignRole(actor, role, roleCodeAfter);
       (user as any).role = (role as any)._id;
       roleCodeAfter = String((role as any).code);
     }

@@ -3,7 +3,7 @@ import { isOfficeDocumentAwaitingScore } from "./office-document-completion.serv
 import { notifyRoleUsers } from "./notification.service";
 
 // Leaders who fill in a document's point once the work is finished.
-const SCORING_ROLES = ["ADMIN", "OFFICE_CHIEF", "COMMUNE_LEADER"];
+const SCORING_ROLES = ["ADMIN", "OFFICE_CHIEF", "SUPERVISOR", "COMMUNE_LEADER"];
 
 export type AwaitingScoreNoticeSummary = {
   scanned: number;

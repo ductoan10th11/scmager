@@ -4,6 +4,8 @@ export const ROLE_CODES = [
   'COMMUNE_LEADER',
   'DEPARTMENT_LEADER',
   'SPECIALIST',
+  // Chuyên viên giám sát: see utils/roles.ts.
+  'SUPERVISOR',
 ] as const;
 
 export const USER_STATUSES = ['ACTIVE', 'INACTIVE', 'SUSPENDED'] as const;

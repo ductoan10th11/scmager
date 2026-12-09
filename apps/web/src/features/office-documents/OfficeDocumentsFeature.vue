@@ -59,6 +59,7 @@ import ManualCompletionDialog from "./components/ManualCompletionDialog.vue";
 import NotRequiredDialog from "./components/NotRequiredDialog.vue";
 import NotRequiredPanel from "./components/NotRequiredPanel.vue";
 import { processingLogFor } from "./processingLog";
+import { isSupervisor, worksAsSpecialist } from "@/lib/roles";
 
 const activeTab = ref("incoming");
 const props = defineProps({
@@ -87,6 +88,9 @@ const relatedTaskError = ref("");
 // Symbol the record already carried when the edit form opened; an unchanged
 // one is never re-validated (see openEdit).
 const initialRelatedSymbol = ref("");
+// The score the edit form opened with: it is sent only once the user changes it,
+// so saving another field never pins a product's score as hand-set (A5).
+const initialScore = ref("");
 // Record the edit form is working on — kept apart from `selected`, which drives
 // the detail panel.
 const editTarget = ref(null);
@@ -199,22 +203,22 @@ let listDebounceTimer = null;
 let detailRequestSequence = 0;
 const { user, loadMe } = useAuth();
 const canManage = computed(() =>
-  ["ADMIN", "OFFICE_CHIEF", "COMMUNE_LEADER", "DEPARTMENT_LEADER"].includes(
+  ["ADMIN", "OFFICE_CHIEF", "SUPERVISOR", "COMMUNE_LEADER", "DEPARTMENT_LEADER"].includes(
     user.value?.role?.code,
   ),
 );
 const canImportKpi = computed(() =>
-  ["ADMIN", "OFFICE_CHIEF", "COMMUNE_LEADER", "DEPARTMENT_LEADER", "SPECIALIST"].includes(
+  ["ADMIN", "OFFICE_CHIEF", "SUPERVISOR", "COMMUNE_LEADER", "DEPARTMENT_LEADER", "SPECIALIST"].includes(
     user.value?.role?.code,
   ),
 );
 const canCreateProduct = computed(() =>
-  ["ADMIN", "OFFICE_CHIEF", "COMMUNE_LEADER", "DEPARTMENT_LEADER", "SPECIALIST"].includes(
+  ["ADMIN", "OFFICE_CHIEF", "SUPERVISOR", "COMMUNE_LEADER", "DEPARTMENT_LEADER", "SPECIALIST"].includes(
     user.value?.role?.code,
   ),
 );
 const canReviewResults = computed(() =>
-  ["OFFICE_CHIEF", "COMMUNE_LEADER", "DEPARTMENT_LEADER"].includes(
+  ["OFFICE_CHIEF", "SUPERVISOR", "COMMUNE_LEADER", "DEPARTMENT_LEADER"].includes(
     user.value?.role?.code,
   ),
 );
@@ -287,7 +291,7 @@ const generatedReference = ref("");
 const referenceEdited = ref(false);
 const productRequiresApproval = computed(() =>
   Boolean(form.value.relatedIncomingSoKyHieu.trim())
-  && ["SPECIALIST", "DEPARTMENT_LEADER"].includes(user.value?.role?.code),
+  && (worksAsSpecialist(user.value?.role) || user.value?.role?.code === "DEPARTMENT_LEADER"),
 );
 // True while the related-task symbol is still the one the record was opened
 // with — a link that predates this edit and must not block saving.
@@ -353,7 +357,7 @@ const productStateLabel = (state) => ({
   UNRESOLVED: "Chưa map người soạn",
   APPROVED: "Đã chốt KPI",
   PENDING: "Chờ duyệt điểm",
-  NOT_APPLICABLE: "Dùng điểm nhiệm vụ",
+  NOT_APPLICABLE: "Không tính điểm",
 }[state] || "Chưa đối soát");
 const productStateVariant = (state) =>
   ["LINKED_RESULT", "RESOLVED", "APPROVED"].includes(state)
@@ -527,11 +531,19 @@ const documentOwnerId = (context) => {
   }
   return assignee.source === "INGEST" ? "" : personId(assignee.userId);
 };
+// Complaints are about a product's score; a task has none (A6, D3).
 const canRequestComplaint = (context) => (
-  documentOwnerId(context) === currentUserId.value
+  context?.pageType !== "incoming"
+  && documentOwnerId(context) === currentUserId.value
   && complaintOf(context)?.status !== "PENDING"
 );
-const canDecideComplaint = (context) => canManage.value && complaintOf(context)?.status === "PENDING";
+// I3: a supervisor never decides a complaint about its own product, or its own.
+const isOwnForSupervisor = (context) => isSupervisor(user.value?.role)
+  && [context?.management?.assignment?.userId, complaintOf(context)?.requestedBy]
+    .some((person) => personId(person) === currentUserId.value);
+const canDecideComplaint = (context) => canManage.value
+  && complaintOf(context)?.status === "PENDING"
+  && !isOwnForSupervisor(context);
 
 const {
   dialogOpen: notRequiredOpen,
@@ -803,12 +815,11 @@ const closeContext = () => {
 const tracking = (context) => context?.tracking || {};
 
 // The Sản phẩm tab is out of scope: a product's score goes through approval.
+// A task (văn bản đến) carries no point (A6): only a product's score is edited.
 const canEditScoreInline = (context) => (
   canManage.value
-  && activeTab.value === "incoming"
-  && context?.pageType === "incoming"
-  // Confirmed as not needed: out of KPI, so a score would mean nothing until restored.
-  && notRequiredStatus(context) !== "CONFIRMED"
+  && Boolean(context?.pageType)
+  && context.pageType !== "incoming"
 );
 // Sends the score and nothing else. The list is patched in place rather than
 // reloaded so the leader stays on the same page; the response carries the score
@@ -847,7 +858,7 @@ const {
 const scoreCellButton = (context) => ({
   type: "button",
   title: "Bấm để sửa điểm",
-  "aria-label": `Sửa điểm nhiệm vụ ${displayIdentifier(context)}, hiện tại ${tracking(context).rawScore ?? "chưa có điểm"}`,
+  "aria-label": `Sửa điểm văn bản ${displayIdentifier(context)}, hiện tại ${tracking(context).rawScore ?? "chưa có điểm"}`,
   "data-score-cell-id": identity(context),
   class: "-mx-1 cursor-text rounded-md px-1 py-0.5 transition-colors hover:bg-sky-50 hover:ring-1 hover:ring-sky-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500",
 });
@@ -1328,17 +1339,14 @@ const openEdit = (context) => {
     note: getValue(context, "note"),
     departmentId: initialOwner.value.departmentId,
     userId: initialOwner.value.userId,
-    // Fall back to the point actually in force (inherited from the task, or read
-    // off eOffice) so the field is never blank on a document that has a score.
-    // On a task the effective score goes first: saving writes this value over the
-    // score in force, so a stale manualScore here would change it without anyone
-    // having touched the field.
-    manualScore: (context.pageType === "incoming" ? context.tracking?.rawScore : null)
-      ?? context.management?.manualScore
-      ?? context.tracking?.rawScore
-      ?? context.management?.overrides?.point
-      ?? context.observation?.point
-      ?? "",
+    // A task carries no point (A6). A product shows the score in force; it is
+    // sent back only if the user changes it (see initialScore).
+    manualScore: context.pageType === "incoming"
+      ? ""
+      : context.management?.manualScore
+        ?? context.tracking?.rawScore
+        ?? context.observation?.point
+        ?? "",
     reworkCount: getValue(context, "reworkCount") ?? 0,
     completed:
       context.statusSync?.completed === true
@@ -1351,6 +1359,7 @@ const openEdit = (context) => {
   // was never brought into scmager, so editing (say, to fill in a point) must
   // not be blocked by it. Only a symbol the user actually changes is re-checked.
   initialRelatedSymbol.value = form.value.relatedIncomingSoKyHieu.trim();
+  initialScore.value = String(form.value.manualScore ?? "");
   if (form.value.pageType !== "incoming" && form.value.relatedIncomingSoKyHieu) {
     resolveRelatedTask({ showError: false });
   }
@@ -1363,6 +1372,11 @@ const saveContext = async () => {
     return;
   }
   const score = Number(form.value.manualScore);
+  // A task takes no score (A6); a product's is sent when new or changed. Emptied
+  // on edit, it is cleared: the product falls back to eOffice or the table (A5).
+  const scoreText = String(form.value.manualScore ?? "").trim();
+  const sendsScore = form.value.pageType !== "incoming"
+    && (formMode.value === "create" || scoreText !== initialScore.value.trim());
   // Saving a task without touching these fields says nothing about who owns it,
   // so they are neither required nor sent.
   const ownerUntouched = formMode.value === "edit"
@@ -1373,7 +1387,7 @@ const saveContext = async () => {
     formError.value = "Đơn vị phụ trách và người làm là bắt buộc.";
     return;
   }
-  if (form.value.manualScore === "" || !Number.isFinite(score) || score < 0) {
+  if (sendsScore && (scoreText === "" ? formMode.value === "create" : !Number.isFinite(score) || score < 0)) {
     formError.value = "Điểm phải là số lớn hơn hoặc bằng 0.";
     return;
   }
@@ -1415,7 +1429,7 @@ const saveContext = async () => {
               userId: payload.userId || "",
             },
           }),
-      manualScore: payload.manualScore,
+      ...(sendsScore ? { manualScore: scoreText === "" ? null : score } : {}),
       note: payload.managementNote,
     };
     delete payload.departmentId;
@@ -2197,7 +2211,7 @@ onUnmounted(() => {
                           ]"
                           :data-score-edit-id="identity(context)"
                           :readonly="scoreEdits[identity(context)].saving"
-                          :aria-label="`Điểm nhiệm vụ ${displayIdentifier(context)}`"
+                          :aria-label="`Điểm văn bản ${displayIdentifier(context)}`"
                           :aria-busy="scoreEdits[identity(context)].saving"
                           :aria-invalid="Boolean(scoreEdits[identity(context)].error)"
                           :aria-describedby="scoreEdits[identity(context)].error ? `score-error-${identity(context)}` : undefined"
@@ -3244,11 +3258,11 @@ onUnmounted(() => {
                   </SelectContent>
                 </Select>
               </label>
-              <label class="grid gap-1.5 text-sm font-medium">
+              <label v-if="form.pageType !== 'incoming'" class="grid gap-1.5 text-sm font-medium">
                 <span>Điểm</span>
                 <Input v-model="form.manualScore" type="number" min="0" step="0.5" class="h-10 rounded-xl" />
-                <span v-if="relatedTask" class="text-xs font-normal text-zinc-500">
-                  KPI lấy {{ relatedTask.point ?? 0 }} điểm từ nhiệm vụ liên quan.
+                <span v-if="formMode === 'edit'" class="text-xs font-normal text-zinc-500">
+                  Để trống để dùng lại điểm từ eOffice hoặc bảng điểm theo hình thức văn bản.
                 </span>
               </label>
               <label class="grid gap-1.5 text-sm font-medium">

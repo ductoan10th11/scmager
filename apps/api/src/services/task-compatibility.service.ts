@@ -13,7 +13,7 @@ const parsePagination = (query: Record<string, unknown>) => {
 };
 
 const canViewDepartment = (actor: AuthUser, departmentId: string) => {
-  if (['ADMIN', 'OFFICE_CHIEF', 'COMMUNE_LEADER'].includes(actor.role.code)) return;
+  if (['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER'].includes(actor.role.code)) return;
   if (actor.role.code === 'DEPARTMENT_LEADER' && actor.department === departmentId) return;
   throw forbidden('Access denied to this department task list.');
 };

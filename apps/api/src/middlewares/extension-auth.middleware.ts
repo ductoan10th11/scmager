@@ -36,11 +36,16 @@ export const verifyExtensionSignature = (req: Request, _res: Response, next: Nex
     return;
   }
 
-  const rawBody = typeof req.body === 'string' ? req.body : JSON.stringify(req.body);
-  const dataToSign = `${timestamp}.${nonce}.${rawBody}`;
+  // Sign the bytes received, never a re-serialization of the parsed body:
+  // key order or number formatting may differ from what the extension signed.
+  const captured = (req as any).rawBody;
+  const rawBody: Buffer = Buffer.isBuffer(captured)
+    ? captured
+    : Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body ?? {}), 'utf8');
   const expectedSignature = crypto
     .createHmac('sha256', EWORK_EXT_SECRET_KEY)
-    .update(dataToSign)
+    .update(`${timestamp}.${nonce}.`)
+    .update(rawBody)
     .digest('hex');
 
   const signatureBuffer = Buffer.from(signature, 'hex');

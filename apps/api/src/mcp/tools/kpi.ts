@@ -232,7 +232,7 @@ export const listLeadershipAssessmentsTool = defineTool({
     + UNTRUSTED_NOTE,
   mode: 'read',
   wave: 1,
-  roles: ['ADMIN', 'OFFICE_CHIEF', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER'],
+  roles: ['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER'],
   annotations: READ_ANNOTATIONS,
   inputSchema: z.strictObject({
     period: PERIOD_INPUT.optional().describe('Tháng YYYY-MM (giờ Việt Nam); mặc định tháng hiện tại.'),

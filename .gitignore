@@ -52,3 +52,4 @@ pnpm-debug.log*
 
 # Turborepo
 .turbo/
+.backups/

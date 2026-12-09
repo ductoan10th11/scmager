@@ -23,11 +23,12 @@ import {
 } from "./office-document-mutation.service";
 import { notifyRoleUsers, notifyUser } from "./notification.service";
 import { effectiveOfficeDocumentOwnerId } from "./office-document-owner.service";
+import { isSupervisor } from "../utils/roles";
 
 const idOf = (value: any) => String(value?._id ?? value ?? "");
 
 // Leaders who settle a complaint about a document's point or rework count.
-const DECIDER_ROLES = ["ADMIN", "OFFICE_CHIEF", "COMMUNE_LEADER", "DEPARTMENT_LEADER"];
+const DECIDER_ROLES = ["ADMIN", "OFFICE_CHIEF", "SUPERVISOR", "COMMUNE_LEADER", "DEPARTMENT_LEADER"];
 
 const parsePoint = (value: unknown, field: string) => {
   if (value === undefined || value === null || value === "") return null;
@@ -101,9 +102,11 @@ const summarize = (context: any) => {
 
 /** The checks of a complaint request, shared by the request and its preview. */
 const planComplaintRequest = (actor: AuthUser, context: any, body: Record<string, unknown>) => {
-  const ownerId = context.pageType === "incoming"
-    ? effectiveOfficeDocumentOwnerId(context)
-    : String(context.management?.assignment?.userId ?? "");
+  // D3: a task carries no point (A6); complaints are about outgoing documents.
+  if (context.pageType === "incoming") {
+    throw badRequest("Văn bản đến không có điểm. Hãy khiếu nại trên văn bản đi.");
+  }
+  const ownerId = String(context.management?.assignment?.userId ?? "");
   if (ownerId !== actor.id && actor.role.code === "SPECIALIST") {
     throw forbidden("Bạn chỉ được khiếu nại sản phẩm do chính mình thực hiện.");
   }
@@ -192,6 +195,16 @@ const assertDecider = (actor: AuthUser) => {
   }
 };
 
+/** I3: a supervisor never decides a complaint about their own document or of their own. */
+const assertNotOwnComplaint = (actor: AuthUser, context: any) => {
+  if (!isSupervisor(actor.role)) return;
+  const own = [
+    context.management?.assignment?.userId,
+    context.management?.scoreComplaint?.requestedBy,
+  ].some((person) => String(person?._id ?? person ?? "") === actor.id);
+  if (own) throw forbidden("Chuyên viên giám sát không được quyết định khiếu nại trên văn bản của mình.");
+};
+
 /** The checks and the resolved values of a decision, shared by the decision and its preview. */
 const planComplaintDecision = (context: any, body: Record<string, unknown>) => {
   const complaint = context.management?.scoreComplaint;
@@ -219,6 +232,7 @@ export const previewOfficeDocumentComplaintDecisionService = async (
 ) => {
   assertDecider(actor);
   const context = await loadContext(actor, id);
+  assertNotOwnComplaint(actor, context);
   const plan = planComplaintDecision(context, body);
   const before = currentValues(context);
   return {
@@ -246,6 +260,7 @@ export const decideOfficeDocumentComplaintService = async (
   const now = new Date();
   const { context, accept, approvedPoint, approvedReworkCount, decisionNote, parts, requesterId } = await runMutation(async (session) => {
     const context = await loadContext(actor, id, session);
+    assertNotOwnComplaint(actor, context);
     const plan = planComplaintDecision(context, body);
     assertOfficeDocumentFingerprint(options.expectedFingerprint, complaintFingerprintState(context));
     const { accept, decisionNote, approvedPoint, approvedReworkCount } = plan;
@@ -268,14 +283,13 @@ export const decideOfficeDocumentComplaintService = async (
     // that was actually disputed changes.
     if (accept) {
       if (approvedPoint !== null) {
+        // A complaint is only ever on a product (D3), and the accepted point is
+        // hand-set: later sends must not replace it (A5).
         context.set("management.manualScore", approvedPoint);
-        if (context.pageType === "incoming") {
-          for (const [path, value] of Object.entries(incomingScoreSourceWrites(context, approvedPoint))) {
-            context.set(path, value);
-          }
-          context.set("management.scoreEditedBy", actor.id);
-          context.set("management.scoreEditedAt", now);
-        }
+        context.set("management.product.proposedPoint", approvedPoint);
+        context.set("management.product.scoreSource", "MANUAL");
+        context.set("management.scoreEditedBy", actor.id);
+        context.set("management.scoreEditedAt", now);
       }
       if (approvedReworkCount !== null) {
         const overrides = { ...(context.management?.overrides ?? {}) };

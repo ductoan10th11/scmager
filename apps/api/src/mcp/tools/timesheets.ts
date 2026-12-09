@@ -84,7 +84,7 @@ export const getMyTimesheetTool = defineTool({
     + UNTRUSTED_NOTE,
   mode: 'read',
   wave: 1,
-  roles: ['SPECIALIST'],
+  roles: ['SPECIALIST', 'SUPERVISOR'],
   annotations: READ_ANNOTATIONS,
   inputSchema: z.strictObject({
     date: DAY_INPUT.optional().describe('Ngày chấm công YYYY-MM-DD (giờ Việt Nam); mặc định hôm nay.'),

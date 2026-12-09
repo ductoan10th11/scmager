@@ -9,6 +9,7 @@ import {
 } from './langson-dwr.service';
 import { resolveDocumentWorkflow } from './document-workflow.service';
 import { langson } from './langson-client.service';
+import { dataCutoff } from '../utils/data-cutoff';
 
 export type ExtensionStatusSyncSummary = {
   selected: number;
@@ -123,6 +124,8 @@ export async function runExtensionStatusOnlyIngest(
   const contexts = await OfficeDocumentContextModel.find({
     pageType: 'incoming',
     origin: { $ne: 'MANUAL' },
+    // K3: a record from before the data cutoff is old data; stop reading its track log.
+    createdAt: { $gte: dataCutoff() },
     'statusSync.completed': { $ne: true },
     'management.businessCompletion.completed': { $ne: true },
     $or: [

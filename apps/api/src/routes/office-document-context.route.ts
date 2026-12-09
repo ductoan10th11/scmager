@@ -6,6 +6,7 @@ import {
   getNextManagedOfficeDocumentReference,
   ingestIncomingBySymbol,
   listOfficeDocumentContext,
+  lookupExtensionIncomingDocument,
   receiveOfficeDocumentContext,
   updateManagedOfficeDocumentContext,
   requestOfficeDocumentComplaint,
@@ -29,6 +30,10 @@ import { verifyExtensionSignature } from "../middlewares/extension-auth.middlewa
 
 export const extensionOfficeDocumentContextRoutes = Router();
 extensionOfficeDocumentContextRoutes.get("/version", publicExtensionVersion);
+extensionOfficeDocumentContextRoutes.get(
+  "/incoming-documents/lookup",
+  lookupExtensionIncomingDocument,
+);
 extensionOfficeDocumentContextRoutes.post(
   "/office-contexts",
   verifyExtensionSignature,

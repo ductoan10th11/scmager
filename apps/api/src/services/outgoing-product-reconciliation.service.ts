@@ -23,6 +23,7 @@ import {
 } from "./office-document-completion.service";
 import { isAssignmentManual } from "./office-document-owner.service";
 import { parseOfficeDate } from "./office-document-projection.service";
+import { dataCutoff, notBeforeDataCutoff } from "../utils/data-cutoff";
 import {
   resolveContextManagementAssignment,
   upsertOfficeDocumentContext,
@@ -32,7 +33,6 @@ const SOURCE_ORIGIN = process.env.LANGSON_APP_ORIGIN
   ?? "https://vanphongdientu.langson.gov.vn";
 const ORG_PREFIX = process.env.LANGSON_ORG_PREFIX
   ?? "QLVB_LSN_XATHIENTAN.";
-const MANAGER_ROLES = ["ADMIN", "OFFICE_CHIEF", "COMMUNE_LEADER", "DEPARTMENT_LEADER"];
 
 const idOf = (value: any) => String(value?._id ?? value ?? "");
 
@@ -47,6 +47,10 @@ const dateInYear = (value: unknown, year: number) => {
   const match = String(value ?? "").match(/^(\d{2})\/(\d{2})\/(\d{4})/u);
   return match ? Number(match[3]) === year : false;
 };
+
+/** K3: drops documents eOffice published before the data cutoff. */
+const publishedFromCutoff = (items: OutgoingDocumentListItem[], cutoff = dataCutoff()) =>
+  items.filter((item) => notBeforeDataCutoff(parseOfficeDate(item.ngayVanBan), cutoff));
 
 const sourceFingerprint = (value: unknown) => createHash("sha256")
   .update(JSON.stringify(value))
@@ -159,27 +163,6 @@ const routingSignalFrom = (trackLogs: TrackLogItem[]) => {
 };
 
 const reworkCountFrom = (trackLogs: TrackLogItem[]) => routingSignalFrom(trackLogs).reworkCount;
-
-const sourceActorAssignment = async (
-  organizationId: string,
-  trackLog: TrackLogItem | null,
-) => trackLog
-  ? resolveContextManagementAssignment({
-      pageType: "outgoing",
-      observation: {
-        draftingUserId: trackLog.sender.username,
-        draftingUser: trackLog.sender.fullName,
-      },
-    }, organizationId)
-  : null;
-
-const roleCodeFor = async (userId: string) => {
-  const user: any = await UserModel.findById(userId)
-    .select("role")
-    .populate("role", "code")
-    .lean();
-  return String(user?.role?.code ?? "");
-};
 
 const managerForOrganization = async (organizationId: string) => {
   const roles = await RoleModel.find({
@@ -323,15 +306,13 @@ const autoLinkOfficialRelation = async (
     submittedAt,
     approvedBy: idOf(manager),
     approvedAt: now,
-    point: incoming.management?.manualScore
-      ?? incoming.management?.overrides?.point
-      ?? incoming.observation?.point
-      ?? null,
+    point: null,
     reworkCount: Number(
       incoming.management?.overrides?.reworkCount
       ?? incoming.observation?.reworkCount
       ?? 0,
     ),
+    answeringProductId: idOf(product),
   });
   if (!completion) {
     await DocumentResultLinkModel.findByIdAndUpdate(link._id, {
@@ -408,6 +389,8 @@ export type OutgoingProductSyncSummary = {
   approvedPoints: number;
   skipped: number;
   skippedMissing: number;
+  /** K3: published before the data cutoff, so never read. */
+  skippedBeforeCutoff: number;
   failed: number;
   errors: string[];
 };
@@ -438,16 +421,6 @@ const reconcileProduct = async (
     ? (managedAssignment?.userId ? managedAssignment : null)
     : await resolveContextManagementAssignment(context, organizationId);
   const pointInfo = options.pointInfo ?? null;
-  const pointActor = await sourceActorAssignment(
-    organizationId,
-    pointInfo?.trackLog ?? null,
-  );
-  const pointActorRole = pointActor?.userId
-    ? await roleCodeFor(idOf(pointActor.userId))
-    : "";
-  const sourcePointApproved = Boolean(
-    pointInfo && pointActor?.userId && MANAGER_ROLES.includes(pointActorRole),
-  );
   const relatedIds: string[] = [...new Set<string>((
     options.relatedIncomingExternalIds === undefined
       ? context.management?.product?.relatedIncomingExternalIds ?? []
@@ -466,10 +439,6 @@ const reconcileProduct = async (
     "management.assignment.fullName": assignment?.fullName ?? "",
     "management.product.performerStatus": assignment ? "RESOLVED" : "UNRESOLVED",
     "management.product.relatedIncomingExternalIds": relatedIds,
-    "management.product.proposedPoint": pointInfo?.point
-      ?? context.management?.product?.proposedPoint
-      ?? context.observation?.point
-      ?? null,
     "management.product.sourcePointTrackLogId": pointInfo?.trackLogId
       ?? context.management?.product?.sourcePointTrackLogId
       ?? "",
@@ -479,22 +448,9 @@ const reconcileProduct = async (
     "management.product.lastReconciledAt": now,
     "management.product.lastError": "",
   };
-  if (sourcePointApproved) {
-    update["management.manualScore"] = pointInfo?.point;
-    update["management.product.scoreStatus"] = "APPROVED";
-    update["management.product.scoreSource"] = "EOFFICE";
-    update["management.product.approvedBy"] = pointActor?.userId;
-    update["management.product.approvedAt"] = now;
-  } else if (context.management?.product?.scoreSource === "EOFFICE") {
-    update["management.manualScore"] = null;
-    update["management.product.scoreStatus"] = "PENDING";
-    update["management.product.scoreSource"] = pointInfo ? "EOFFICE" : "NONE";
-    update["management.product.approvedBy"] = null;
-    update["management.product.approvedAt"] = null;
-  } else if (context.management?.product?.scoreStatus !== "APPROVED") {
-    update["management.product.scoreStatus"] = "PENDING";
-    update["management.product.scoreSource"] = pointInfo ? "EOFFICE" : "NONE";
-  }
+  // The score is decided when the product is received (A5): a leader's hand-set
+  // score, else the latest extension send, else the automatic score by type.
+  // Reconciliation neither approves nor withdraws it.
 
   if (!assignment) {
     update["management.product.classification"] = relatedIds.length || relatedSymbol
@@ -555,8 +511,7 @@ const reconcileProduct = async (
 
   await autoLinkOfficialRelation(context, incoming, idOf(assignment.userId));
   update["management.product.classification"] = "LINKED_RESULT";
-  update["management.product.scoreStatus"] = "NOT_APPLICABLE";
-  update["management.product.scoreSource"] = "SOURCE_TASK";
+  // D1: the product keeps its own score once linked.
   await writeReconciliation(context, update, "Official eOffice relation linked");
   return "linked" as const;
 };
@@ -621,8 +576,10 @@ const persistPublishedProduct = async (
     // only fills them in when the extension has not supplied a value, so a sync
     // never overwrites what the extension (or a person) already recorded.
     comment: previous?.observation?.comment || pointInfo?.comment || "",
-    point: previous?.observation?.point ?? pointInfo?.point ?? null,
-    reworkCount: previous?.observation?.reworkCount || routingSignal.reworkCount,
+    // A5/E2: the latest extension send decides, a null point or a 0 rework
+    // count included. The track log fills them only for a product never sent.
+    point: previous ? previous.observation?.point ?? null : pointInfo?.point ?? null,
+    reworkCount: previous ? previous.observation?.reworkCount ?? 0 : routingSignal.reworkCount,
     note: previous?.observation?.note || routingSignal.note || "",
     recipients: [],
     timeline: timelineFrom(trackLogs),
@@ -689,16 +646,21 @@ export async function syncCurrentYearOutgoingProducts(options: {
     approvedPoints: 0,
     skipped: 0,
     skippedMissing: 0,
+    skippedBeforeCutoff: 0,
     failed: 0,
     errors: [],
   };
+  const cutoff = dataCutoff();
   const csrfToken = await getCsrfToken();
-  const items = await getAllOutgoingPublishedDocuments({
+  const listed = await getAllOutgoingPublishedDocuments({
     year,
     maxPages: options.maxPages,
     csrfToken,
   });
-  summary.discovered = items.length;
+  summary.discovered = listed.length;
+  // K3: a document published before the cutoff is old data; leave it alone.
+  const items = publishedFromCutoff(listed, cutoff);
+  summary.skippedBeforeCutoff = listed.length - items.length;
   if (options.dryRun) {
     const existing: any[] = await OfficeDocumentContextModel.find({
       sourceHost: new URL(SOURCE_ORIGIN).host.toLowerCase(),
@@ -744,6 +706,8 @@ export async function syncCurrentYearOutgoingProducts(options: {
   const stored: any[] = await OfficeDocumentContextModel.find({
     sourceHost: new URL(SOURCE_ORIGIN).host.toLowerCase(),
     pageType: { $in: ["outgoing", "outgoing_c2"] },
+    // K3: records from before the cutoff are not reconciled again.
+    createdAt: { $gte: cutoff },
     ...tenantScope,
   })
     .select("organizationId pageType externalDocumentId observation management origin observedAt")
@@ -790,6 +754,7 @@ export async function syncCurrentYearOutgoingProducts(options: {
 export const outgoingProductReconciliationInternals = {
   dateInYear,
   needsReconciliation,
+  publishedFromCutoff,
   reworkCountFrom,
   routingSignalFrom,
   retryDelayMs,
