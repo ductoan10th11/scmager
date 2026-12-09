@@ -20,3 +20,15 @@ export const hasOfficeChiefPowers = (role) => ["OFFICE_CHIEF", "SUPERVISOR"].inc
 export const worksAsSpecialist = (role) => ["SPECIALIST", "SUPERVISOR"].includes(codeOf(role));
 /** The level a role acts with over others: a supervisor acts as an office chief. */
 export const authorityLevel = (role) => (isSupervisor(role) ? 1 : Number(role?.level ?? 99));
+
+/**
+ * ADMIN only runs the system: organizations, users, connectors, ingest and
+ * its own account settings. Every other page is for the people who do the work.
+ */
+export const ADMIN_HOME = "/users";
+const ADMIN_PATHS = ["/users", "/organizations", "/connectors", "/ingest-monitor", "/settings"];
+export const isAdmin = (role) => codeOf(role) === "ADMIN";
+export const adminMayOpen = (path) =>
+  ADMIN_PATHS.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+/** Where a signed-in user lands. */
+export const homePathFor = (role) => (isAdmin(role) ? ADMIN_HOME : "/dashboard");

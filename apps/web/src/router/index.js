@@ -1,5 +1,6 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { useAuth } from '@/features/auth/composables/useAuth'
+import { ADMIN_HOME, adminMayOpen, homePathFor, isAdmin } from '@/lib/roles'
 import LoginPage from '../pages/LoginPage.vue'
 import ExtensionWebViewPage from '../pages/ExtensionWebViewPage.vue'
 import DashboardPage from '../pages/DashboardPage.vue'
@@ -76,13 +77,13 @@ const routes = [
         path: 'assignments',
         name: 'Assignments',
         component: AssignmentPage,
-        meta: { requiresAuth: true, roles: ['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'] },
+        meta: { requiresAuth: true, roles: ['OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'] },
       },
       {
         path: 'performance',
         name: 'Performance',
         component: PerformancePage,
-        meta: { requiresAuth: true, roles: ['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'] },
+        meta: { requiresAuth: true, roles: ['OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'] },
       },
       {
         path: 'assignment',
@@ -140,13 +141,13 @@ const routes = [
         path: 'office-documents',
         name: 'OfficeDocuments',
         component: OfficeDocumentsPage,
-        meta: { requiresAuth: true, roles: ['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'] },
+        meta: { requiresAuth: true, roles: ['OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'] },
       },
       {
         path: 'discarded-tasks',
         name: 'DiscardedTasks',
         component: DiscardedTasksPage,
-        meta: { requiresAuth: true, roles: ['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'] },
+        meta: { requiresAuth: true, roles: ['OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'] },
       },
       {
         path: 'connectors', name: 'Connectors', component: ConnectorsPage,
@@ -167,19 +168,19 @@ const routes = [
         path: 'reports',
         name: 'Reports',
         component: OverdueReportPage,
-        meta: { requiresAuth: true, roles: ['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER'] },
+        meta: { requiresAuth: true, roles: ['OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER'] },
       },
       {
         path: 'late-assignments',
         name: 'LateAssignments',
         component: LateAssignmentsPage,
-        meta: { requiresAuth: true, roles: ['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER'] },
+        meta: { requiresAuth: true, roles: ['OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER'] },
       },
       {
         path: 'commune-reports',
         name: 'CommuneReports',
         component: CommuneReportsPage,
-        meta: { requiresAuth: true, roles: ['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'] },
+        meta: { requiresAuth: true, roles: ['OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'] },
       },
       {
         path: 'statistics',
@@ -207,16 +208,19 @@ router.beforeEach(async (to) => {
     : user.value || await loadMe().catch(() => null)
 
   if (!to.meta.requiresAuth) {
-    if (to.path === '/login' && currentUser) return '/dashboard'
+    if (to.path === '/login' && currentUser) return homePathFor(currentUser.role)
     return true
   }
 
   if (!currentUser) return { path: '/login', query: { redirect: to.fullPath } }
 
+  // ADMIN only runs the system; the working pages are not for it.
+  if (isAdmin(currentUser.role) && !adminMayOpen(to.path)) return ADMIN_HOME
+
   const allowedRoles = to.meta.roles
   if (Array.isArray(allowedRoles) && allowedRoles.length > 0) {
     const roleCode = currentUser.role?.code
-    if (!allowedRoles.includes(roleCode)) return '/dashboard'
+    if (!allowedRoles.includes(roleCode)) return homePathFor(currentUser.role)
   }
 
   return true

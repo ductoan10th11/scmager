@@ -35,6 +35,7 @@ import { DepartmentService } from '@/features/departments/services/department.se
 import { OrganizationService, ORGANIZATION_TYPES } from '@/features/organizations/services/organization.service'
 import { UserService } from '@/features/users/services/user.service'
 import SlidingTabs from '@/components/ui/sliding-tabs/SlidingTabs.vue'
+import DocumentFormScoreCard from './DocumentFormScoreCard.vue'
 import { useAuth } from '@/features/auth/composables/useAuth'
 import AppBreadcrumb from '@/components/ui/breadcrumb/AppBreadcrumb.vue'
 
@@ -55,7 +56,7 @@ const orgUsers = ref([])
 const leaders = ref([])
 const loading = ref(true)
 const search = ref('')
-const activeTab = ref('departments') // 'departments' | 'users'
+const activeTab = ref('departments') // 'departments' | 'users' | 'scores'
 const isDialogOpen = ref(false)
 const isConfirmOpen = ref(false)
 const isSubmitting = ref(false)
@@ -368,6 +369,7 @@ const executeDeleteUser = async () => {
 const TABS = computed(() => [
   { id: 'departments', label: 'Phòng ban' },
   { id: 'users', label: 'Nhân sự' },
+  { id: 'scores', label: 'Bảng điểm' },
 ])
 
 // Edit org info
@@ -475,7 +477,7 @@ onMounted(fetchPageData)
               </Button>
             </div>
             
-            <div v-else key="users" class="flex items-center gap-3">
+            <div v-else-if="activeTab === 'users'" key="users" class="flex items-center gap-3">
               <div class="relative group">
                 <span class="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400 group-focus-within:text-blue-600 transition-colors">
                   <Search class="w-4 h-4" />
@@ -583,7 +585,7 @@ onMounted(fetchPageData)
     </main>
 
     <!-- Users tab -->
-    <main v-else class="flex-1 overflow-hidden p-6 flex flex-col min-h-0">
+    <main v-else-if="activeTab === 'users'" class="flex-1 overflow-hidden p-6 flex flex-col min-h-0">
       <div v-if="loading" class="h-64 flex items-center justify-center text-zinc-400">
         <Loader2 class="w-8 h-8 animate-spin" />
       </div>
@@ -714,6 +716,12 @@ onMounted(fetchPageData)
           </div>
         </div>
       </div>
+    </main>
+
+    <!-- Score table tab (A7: one table per organization) -->
+    <!-- No bottom padding: the score tab's save bar sits flush on the bottom edge. -->
+    <main v-else class="flex-1 overflow-auto px-6 pt-6">
+      <DocumentFormScoreCard :organization-id="String(organizationId)" />
     </main>
 
     <Dialog v-model:open="isDialogOpen">

@@ -12,11 +12,11 @@ import {
   Pencil,
   Play,
   Plus,
-  Power,
   ShieldCheck,
   Trash2,
 } from 'lucide-vue-next'
 import { Badge } from '@/components/ui/badge'
+import { Switch } from '@/components/ui/switch'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import {
@@ -56,6 +56,7 @@ const deleting = ref(false)
 const error = ref('')
 const actionMessage = ref('')
 const actioningId = ref('')
+const actioningAction = ref('')
 const operational = ref({})
 const form = ref({ organizationId: '', name: '', username: '', password: '', sourceSystem: 'LANGSON_DWR' })
 const { user } = useAuth()
@@ -93,15 +94,25 @@ const failureLabel = (reasonCode, sessionStatus) => ({
   ? 'Cần cấu hình lại secret/tài khoản ingest'
   : 'Ingest thất bại — có thể thử lại'))
 
-const latestRunLabel = (connectorId) => {
+const latestRunLabel = (item) => {
+  const connectorId = item._id
   if (operational.value[connectorId]?.error) return 'Không tải được trạng thái'
   const run = latestRun(connectorId)
-  if (!run) return 'Chưa có job'
+  // A switched-off connector keeps no schedule: say so instead of "no job yet".
+  if (!run) return item.state === 'ACTIVE' ? 'Chưa có job' : 'Không chạy theo lịch'
   if (run.state === 'SUCCEEDED') return 'Hoàn tất'
   if (run.state === 'FAILED') return failureLabel(run.reasonCode, operational.value[connectorId]?.connector?.session?.status)
   if (run.state === 'CLAIMED') return 'Đang chạy'
   if (run.state === 'STALE') return 'Đã thay phiên chạy'
   return run.state || 'Đang chờ'
+}
+
+/** The finished run's time, or the next scheduled run while the connector is on. */
+const latestRunTime = (item) => {
+  const run = latestRun(item._id)
+  if (run?.finishedAt) return formatDateTime(run.finishedAt)
+  if (item.state !== 'ACTIVE') return ''
+  return item.nextRunAt ? `Lần tới: ${formatDateTime(item.nextRunAt)}` : formatDateTime(null)
 }
 
 const latestRunClass = (connectorId) => ({
@@ -158,6 +169,7 @@ const load = async (isBackground = false) => {
 const operate = async (item, action) => {
   if (actioningId.value) return
   actioningId.value = item._id
+  actioningAction.value = action
   error.value = ''
   actionMessage.value = ''
   const messages = {
@@ -178,6 +190,7 @@ const operate = async (item, action) => {
     error.value = exception.message || 'Không thể cập nhật Connector.'
   } finally {
     actioningId.value = ''
+    actioningAction.value = ''
   }
 }
 
@@ -380,12 +393,20 @@ onUnmounted(() => {
                   </TableCell>
                   <TableCell><div class="flex items-center gap-2 font-medium text-zinc-700"><Building2 class="size-4 text-zinc-400" />{{ organizationLabel(item.organizationId) }}</div></TableCell>
                   <TableCell><Badge variant="outline" :class="stateMeta(item.state).class"><component :is="stateMeta(item.state).icon" class="size-3" />{{ stateMeta(item.state).label }}</Badge></TableCell>
-                  <TableCell><div :class="['text-sm font-semibold', latestRunClass(item._id)]">{{ latestRunLabel(item._id) }}</div><p class="mt-0.5 text-xs text-zinc-500">{{ latestRun(item._id)?.finishedAt ? formatDateTime(latestRun(item._id).finishedAt) : formatDateTime(item.nextRunAt) }}</p></TableCell>
+                  <TableCell><div :class="['text-sm font-semibold', latestRunClass(item._id)]">{{ latestRunLabel(item) }}</div><p v-if="latestRunTime(item)" class="mt-0.5 text-xs text-zinc-500">{{ latestRunTime(item) }}</p></TableCell>
                   <TableCell class="pr-5 text-right">
                     <div class="flex justify-end gap-2">
-                      <Button v-if="item.state !== 'ACTIVE'" variant="outline" size="sm" :disabled="Boolean(actioningId)" class="border-blue-200 text-blue-700 hover:bg-blue-50" @click="operate(item, 'activate')"><Loader2 v-if="actioningId === item._id" class="size-4 animate-spin" /><Power v-else class="size-4" />Bật</Button>
-                      <Button v-else variant="outline" size="sm" :disabled="Boolean(actioningId)" class="border-emerald-200 text-emerald-700 hover:bg-emerald-50" @click="operate(item, 'run')"><Loader2 v-if="actioningId === item._id" class="size-4 animate-spin" /><Play v-else class="size-4" />Chạy ngay</Button>
-                      <Button v-if="item.state === 'ACTIVE'" variant="ghost" size="sm" :disabled="Boolean(actioningId)" class="text-zinc-600 hover:bg-zinc-100" @click="operate(item, 'disable')">Tắt</Button>
+                      <Button v-if="item.state === 'ACTIVE'" variant="outline" size="sm" :disabled="Boolean(actioningId)" class="border-emerald-200 text-emerald-700 hover:bg-emerald-50" @click="operate(item, 'run')"><Loader2 v-if="actioningId === item._id && actioningAction === 'run'" class="size-4 animate-spin" /><Play v-else class="size-4" />Chạy ngay</Button>
+                      <label class="flex items-center gap-2 px-1 text-xs font-medium text-zinc-600" :title="item.state === 'ACTIVE' ? 'Tắt connector' : 'Bật connector'">
+                        <Loader2 v-if="actioningId === item._id && actioningAction !== 'run'" class="size-4 animate-spin text-zinc-400" />
+                        <Switch
+                          :checked="item.state === 'ACTIVE'"
+                          :disabled="Boolean(actioningId) || item.state === 'DELETING'"
+                          :aria-label="`${item.state === 'ACTIVE' ? 'Tắt' : 'Bật'} ${item.name}`"
+                          @update:checked="(on) => operate(item, on ? 'activate' : 'disable')"
+                        />
+                        <span class="w-6 text-left">{{ item.state === 'ACTIVE' ? 'Bật' : 'Tắt' }}</span>
+                      </label>
                       <Button v-if="canProvision" variant="ghost" size="icon" :disabled="Boolean(actioningId)" class="text-zinc-600 hover:bg-zinc-100" title="Sửa Connector" @click="openEdit(item)"><Pencil class="size-4" /></Button>
                       <Button v-if="canProvision" variant="ghost" size="icon" :disabled="Boolean(actioningId)" class="text-rose-600 hover:bg-rose-50 hover:text-rose-700" title="Xóa Connector" @click="openRemove(item)"><Trash2 class="size-4" /></Button>
                     </div>

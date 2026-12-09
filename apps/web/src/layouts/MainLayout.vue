@@ -46,8 +46,8 @@ const roleCode = computed(() => user.value?.role?.code)
 // 1. Menu Cấp cao (Hiển thị trực tiếp)
 const topLevelNavItems = computed(() => {
   const items = [
-    { name: 'Điều hành', path: '/dashboard', icon: LayoutDashboard, roles: ['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'] },
-    { name: 'Báo cáo', path: '/commune-reports', icon: FileSpreadsheet, roles: ['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'] },
+    { name: 'Điều hành', path: '/dashboard', icon: LayoutDashboard, roles: ['OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'] },
+    { name: 'Báo cáo', path: '/commune-reports', icon: FileSpreadsheet, roles: ['OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'] },
   ]
   return items.filter(item => roleCode.value && item.roles.includes(roleCode.value))
 })
@@ -55,12 +55,12 @@ const topLevelNavItems = computed(() => {
 // 2. Phân hệ gom nhóm: Dropdown KPI
 const kpiSubItems = computed(() => {
   const items = [
-    { name: 'Văn bản', path: '/office-documents', icon: FileText, roles: ['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'] },
-    { name: 'Nhiệm vụ đã bỏ', path: '/discarded-tasks', icon: Ban, roles: ['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'] },
-    { name: 'Hiệu suất', path: '/performance', icon: BarChart3, roles: ['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'] },
-    { name: 'Lịch công việc', path: '/assignments', icon: CalendarRange, roles: ['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'] },
-    { name: 'Báo cáo quá hạn', path: '/reports', icon: AlertTriangle, roles: ['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER'] },
-    { name: 'Giao việc muộn', path: '/late-assignments', icon: Clock3, roles: ['ADMIN', 'OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER'] },
+    { name: 'Văn bản', path: '/office-documents', icon: FileText, roles: ['OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'] },
+    { name: 'Nhiệm vụ đã bỏ', path: '/discarded-tasks', icon: Ban, roles: ['OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'] },
+    { name: 'Hiệu suất', path: '/performance', icon: BarChart3, roles: ['OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'] },
+    { name: 'Lịch công việc', path: '/assignments', icon: CalendarRange, roles: ['OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER', 'SPECIALIST'] },
+    { name: 'Báo cáo quá hạn', path: '/reports', icon: AlertTriangle, roles: ['OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER'] },
+    { name: 'Giao việc muộn', path: '/late-assignments', icon: Clock3, roles: ['OFFICE_CHIEF', 'SUPERVISOR', 'COMMUNE_LEADER', 'DEPARTMENT_LEADER'] },
   ]
   return items.filter(item => roleCode.value && item.roles.includes(roleCode.value))
 })
@@ -354,7 +354,7 @@ onUnmounted(() => {
         <!-- Trợ lý eWork (Epic 10) ngay trên Thông báo; cả hai dồn xuống đáy nav trên desktop -->
         <div class="contents md:flex md:mt-auto md:flex-col md:gap-1 md:w-full">
           <AssistantNavButton :collapsed="isCollapsed" />
-          <NotificationPopover :collapsed="isCollapsed" />
+          <NotificationPopover v-if="roleCode !== 'ADMIN'" :collapsed="isCollapsed" />
         </div>
       </div>
 

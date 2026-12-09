@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '@/features/auth/composables/useAuth'
+import { homePathFor } from '@/lib/roles'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -9,7 +10,7 @@ import { Eye, EyeOff, User, Lock, Loader2 } from 'lucide-vue-next'
 
 const router = useRouter()
 const route = useRoute()
-const { login } = useAuth()
+const { login, user } = useAuth()
 
 const loginIdentifier = ref('')
 const password = ref('')
@@ -33,7 +34,7 @@ const handleLogin = async () => {
       password: password.value,
       remember: rememberMe.value,
     })
-    router.push(route.query.redirect || '/dashboard')
+    router.push(route.query.redirect || homePathFor(user.value?.role))
   } catch (error) {
     errorMessage.value = error.message || 'Không thể kết nối đến máy chủ.'
   } finally {

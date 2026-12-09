@@ -38,7 +38,6 @@ const { user, logout } = useAuth()
 // `?tab=` ↔ tab (Story 8.11): profile (default, no query), settings, mcp.
 const ACCOUNT_TABS = ['profile', 'settings', 'mcp']
 const McpTab = defineAsyncComponent(() => import('@/features/mcp/McpTab.vue'))
-const DocumentFormScoreCard = defineAsyncComponent(() => import('./DocumentFormScoreCard.vue'))
 
 const activeTab = computed({
   get() {
@@ -274,7 +273,6 @@ onMounted(loadExtensionVersion)
 
         <TabsContent value="settings" class="mt-0">
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            <DocumentFormScoreCard />
             <article v-if="isAdmin" class="bg-white border border-zinc-200/70 !rounded-[32px] p-6 shadow-sm">
               <div class="flex items-center gap-3">
                 <div class="h-10 w-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center">
