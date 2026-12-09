@@ -53,7 +53,7 @@ async function main() {
   console.log(`Endpoint: ${BASE_URL}/chat/completions`);
   console.log(`Model: ${MODEL}`);
 
-  const samplePdfPath = path.resolve(__dirname, '../../../../docs/T9. BC-KTXH 9 thang-2026-UBND Thien Tan (ban tai 26.9) (1).pdf');
+  const samplePdfPath = path.resolve(__dirname, '../../../../docs/data/BC-KTXH-9-thang-2026-UBND-Thien-Tan.pdf');
   if (!fs.existsSync(samplePdfPath)) {
     console.error(`Không tìm thấy file: ${samplePdfPath}`);
     return;

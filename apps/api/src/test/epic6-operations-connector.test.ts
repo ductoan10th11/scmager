@@ -235,9 +235,9 @@ test('Story 6.7 - AC1: Socket connection requires valid session cookie and activ
 
 test('Story 6.8 - AC1 & AC2: Release evidence manifest is present, append-only and defines fail-closed gates', () => {
   const candidatePaths = [
-    path.resolve(process.cwd(), 'docs/rollout-evidence.yaml'),
-    path.resolve(process.cwd(), '../../docs/rollout-evidence.yaml'),
-    '/home/vmc03/dev/scmager/docs/rollout-evidence.yaml',
+    path.resolve(process.cwd(), 'docs/ops/rollout-evidence.yaml'),
+    path.resolve(process.cwd(), '../../docs/ops/rollout-evidence.yaml'),
+    '/home/vmc03/dev/scmager/docs/ops/rollout-evidence.yaml',
   ];
   const manifestPath = candidatePaths.find((p) => fs.existsSync(p));
   assert.ok(manifestPath, 'rollout-evidence.yaml must exist');

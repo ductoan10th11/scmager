@@ -6,7 +6,7 @@ const DWR_DATA_PATH = '/qlvbdh_lsn/dwr/exec/DataRemoting.getDoc.dwr';
 const MAIN_PATH = '/qlvbdh_lsn/main';
 const DOC_PAGE_LIMIT = Number(process.env.LANGSON_DWR_DOC_PAGE_LIMIT ?? 50);
 
-// Menu labels keyed by id_key (from docs/nav.md)
+// Menu labels keyed by id_key (from docs/eoffice/nav.md)
 // in-work = Văn bản đến | out-work = Văn bản đi
 const NAV_LABELS: Record<string, string> = {
   '2261': 'out-work_draft',
@@ -96,7 +96,7 @@ export function parseDwrS0<T = unknown>(raw: string): T[] {
 
 /**
  * Fetch menu item counts via doCountMenu.
- * Returns `{ [menu_name]: nor }` for known menus only (see docs/nav.md).
+ * Returns `{ [menu_name]: nor }` for known menus only (see docs/eoffice/nav.md).
  */
 export async function menuItem(options: DwrCallOptions = {}): Promise<Record<string, number>> {
   const csrfToken = options.csrfToken ?? (await getCsrfToken());
@@ -260,7 +260,7 @@ export function deadlineDescendingFilter(overrides: Record<string, unknown> = {}
 
 /**
  * Get total document count and page count for a given filter.
- * Calls qlvb.van_ban_den.getTraCuuVanBanPaging (see docs/flow-crawl.md §3.1).
+ * Calls qlvb.van_ban_den.getTraCuuVanBanPaging (see docs/eoffice/flow-crawl.md §3.1).
  */
 export async function getDocCount(
   filterJson: Record<string, unknown> = {},
@@ -460,7 +460,7 @@ export function parseDocListHtml(raw: string): DocumentListItem[] {
 
 /**
  * Get document list for a given page.
- * Calls qlvb.van_ban_den.getDSVanBan (see docs/flow-crawl.md §3.2).
+ * Calls qlvb.van_ban_den.getDSVanBan (see docs/eoffice/flow-crawl.md §3.2).
  */
 export async function getDocList(
   page: number = 1,
@@ -1234,7 +1234,7 @@ export async function getOutgoingDocumentDetail(
 
 /**
  * Fetch document detail by id.
- * Calls qlvb.ds_van_ban.getDocDetail (see docs/flow-crawl.md §3.3).
+ * Calls qlvb.ds_van_ban.getDocDetail (see docs/eoffice/flow-crawl.md §3.3).
  */
 export async function getDocDetail(
   documentId: string,
@@ -1302,7 +1302,7 @@ export async function getDocDetail(
 
 /**
  * Fetch activity log (track history) for a document.
- * Calls qlvb.van_ban_den.getDcmTrackActivitiLog (see docs/flow-crawl.md §3.4).
+ * Calls qlvb.van_ban_den.getDcmTrackActivitiLog (see docs/eoffice/flow-crawl.md §3.4).
  */
 export async function getTrackLog(
   documentId: string,

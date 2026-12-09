@@ -203,7 +203,7 @@ QUY TẮC BẮT BUỘC:
 
 async function runTest() {
   console.log('=== TEST FULL PIPELINE: PDF PARSER + CHUNKED LLM EXTRACTION ===');
-  const samplePdfPath = path.resolve(__dirname, '../../../../docs/T9. BC-KTXH 9 thang-2026-UBND Thien Tan (ban tai 26.9) (1).pdf');
+  const samplePdfPath = path.resolve(__dirname, '../../../../docs/data/BC-KTXH-9-thang-2026-UBND-Thien-Tan.pdf');
   const t0 = Date.now();
 
   console.log('Bước 1: Trích xuất text từ PDF...');
