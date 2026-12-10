@@ -187,7 +187,7 @@ watch(() => props.organizationId, (id) => {
     <p class="flex items-start gap-2 text-sm text-zinc-500">
       <Info class="mt-0.5 h-4 w-4 shrink-0 text-zinc-400" />
       <span>
-        Văn bản đi gửi lên không kèm điểm được chấm theo "Hình thức" trong bảng này. Hình thức không có trong bảng được 0 điểm.
+        Văn bản đi không kèm điểm được chấm theo bảng này: dự thảo tạm chấm theo trích yếu, khi văn thư ban hành thì chốt theo "Hình thức". Loại không có trong bảng được 0 điểm.
         <strong v-if="!canEdit && !loading" class="font-semibold text-amber-700">Bạn chỉ có quyền xem; chỉ Quản trị hệ thống, Chánh văn phòng và Chuyên viên giám sát được sửa.</strong>
       </span>
     </p>

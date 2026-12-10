@@ -5,7 +5,8 @@ import { badRequest, forbidden } from "../utils/http-error";
 
 /**
  * Automatic score of an outgoing document by its "Hình thức" (documentForm),
- * per organization. Decisions in docs/migration_7-12/chot-diem-va-extension.md:
+ * per organization. Callers pass the documentForm of a publication only; drafts
+ * are scored by their subject. Decisions in docs/migration_7-12/chot-diem-va-extension.md:
  * A1, A7, C1–C6, H1–H3.
  */
 

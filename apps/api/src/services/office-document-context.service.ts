@@ -855,9 +855,21 @@ export type OfficeDocumentContextUpsertOptions = {
 };
 
 /**
+ * The documentForm a score may use. Only the clerk's publication fills it
+ * reliably; on drafts ("outgoing", "outgoing_c2") it can be a wrong default, so
+ * an unpublished product has none and is scored by its subject.
+ */
+export const publishedDocumentForm = (product: any): string => {
+  const publication = product?.management?.publication;
+  if (!publication?.published) return "";
+  return String(publication.documentForm ?? product.observation?.documentForm ?? "");
+};
+
+/**
  * A product's score (A5): a leader's hand-set score wins; otherwise the point
  * of this send when it has one (EOFFICE); otherwise the automatic score from
- * the organization's table by documentForm (AUTO_TYPE).
+ * the organization's table (AUTO_TYPE). Pass publishedDocumentForm() as the
+ * documentForm, never the one a draft carries.
  */
 export const productScoring = async (
   previous: any,
@@ -922,7 +934,7 @@ export const upsertOfficeDocumentContext = async (
   };
   const { pageType: _storedPageTypeKept, ...observedFields } = normalized;
   const previous = await OfficeDocumentContextModel.findOne(filter)
-    .select("management.assignment management.assignmentMode management.product management.manualScore management.scoreEditedAt management.overrides management.updatedBy management.notRequired.status management.notRequired.history management.businessCompletion.completed management.scoreComplaint.status observation.point observation.reworkCount observation.relatedIncomingSoKyHieu")
+    .select("management.assignment management.assignmentMode management.product management.manualScore management.scoreEditedAt management.overrides management.updatedBy management.notRequired.status management.notRequired.history management.businessCompletion.completed management.scoreComplaint.status management.publication observation.documentForm observation.point observation.reworkCount observation.relatedIncomingSoKyHieu")
     .lean();
   // A5/E2: the latest send wins, including point null (then the automatic
   // score applies) and rework count 0. Earlier sends are not carried forward.
@@ -952,8 +964,17 @@ export const upsertOfficeDocumentContext = async (
     : await resolveContextManagementAssignment(normalized, tenant.organizationId);
   const observedAt = new Date();
   const previousProduct = previous?.management?.product ?? {};
+  // Publication settles the score: a draft sent afterwards changes neither the
+  // score nor the type it was published under.
+  const scoreSettled = isProduct && previous?.management?.publication?.published === true;
+  const settledForm = scoreSettled ? publishedDocumentForm(previous) : "";
+  if (settledForm) normalized.observation.documentForm = settledForm;
   const scoring = isProduct
-    ? await productScoring(previous, normalized.observation, tenant.organizationId)
+    ? await productScoring(
+        previous,
+        { ...normalized.observation, documentForm: "" },
+        tenant.organizationId,
+      )
     : null;
   // The related incoming task is matched by its eOffice ID; the symbol is only
   // a fallback for display and for payloads that carry no ID.
@@ -975,7 +996,7 @@ export const upsertOfficeDocumentContext = async (
         "management.product.performerStatus": assignment
           ? "RESOLVED"
           : "UNRESOLVED",
-        ...(scoring?.manual
+        ...(scoring?.manual || scoreSettled
           ? {}
           : {
               "management.manualScore": scoring!.point,
@@ -2720,12 +2741,13 @@ const planManagedOfficeDocumentUpdate = async (
       if (managerApproved && proposedPoint == null) {
         // A5: clearing the hand-set score hands the product back to the latest
         // eOffice point, else the organization's table; it counts at once (A4).
+        // The table goes by the published type, or the subject before that.
         const observation = { ...(context.observation ?? {}), ...(context.management?.overrides ?? {}) };
         const scoring = await productScoring(
           { organizationId: context.organizationId, management: {} },
           {
             point: context.observation?.point ?? null,
-            documentForm: String(observation.documentForm ?? ""),
+            documentForm: publishedDocumentForm(context),
             subject: String(observation.subject ?? ""),
           },
           context.organizationId,

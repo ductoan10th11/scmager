@@ -835,7 +835,9 @@ test("the latest send decides the score: its point, else the automatic score by 
     await upsertOfficeDocumentContext({
       ...payload,
       pageType: "outgoing",
-      documentForm: "Báo cáo",
+      // A draft is scored by its subject; its documentForm is not trusted.
+      documentForm: "Công văn",
+      subject: "Báo cáo kết quả",
       relatedIncomingSoKyHieu: "105/UBND-VP",
       comment: "Sửa lại theo góp ý.\n[GV]",
       point: null,
@@ -847,7 +849,7 @@ test("the latest send decides the score: its point, else the automatic score by 
     assert.equal(written["management.manualScore"], 3);
     assert.equal(written["management.product.proposedPoint"], 3);
     assert.equal(written["management.product.scoreSource"], "AUTO_TYPE");
-    assert.equal(written["management.product.scoreBasis"], "DOCUMENT_FORM");
+    assert.equal(written["management.product.scoreBasis"], "SUBJECT");
     assert.equal(written["management.product.scoreForm"], "Báo cáo");
     assert.equal(written["management.product.scoreStatus"], "APPROVED");
 

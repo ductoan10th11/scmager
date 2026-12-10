@@ -248,3 +248,53 @@ test("an automatic score follows the documentForm the publication brings", async
   assert.equal(after.management.product.scoreForm, "Báo cáo");
   assert.equal(after.management.product.scoreSource, "AUTO_TYPE");
 });
+
+test("publication settles the score by its documentForm; a draft sent later changes nothing", async (t) => {
+  if (rs.skipIfUnavailable(t)) return;
+  await seed();
+  // The draft claims "Báo cáo" (3) but its subject says công văn (1).
+  const wrongForm = { documentForm: "Báo cáo", subject: "V/v góp ý dự thảo", point: null, comment: "", note: "" };
+  await upsertOfficeDocumentContext(draft("2585446", wrongForm));
+  assert.equal((await stored("outgoing_c2", "2585446")).management.manualScore, 1);
+
+  await receiveOutgoingPublication(publication("2585446", { documentForm: "Giấy mời", subject: "V/v góp ý dự thảo" }));
+  const settled = await stored("outgoing_c2", "2585446");
+  assert.equal(settled.management.product.scoreForm, "Giấy mời");
+  assert.equal(settled.management.product.scoreBasis, "DOCUMENT_FORM");
+  assert.equal(settled.management.publication.documentForm, "Giấy mời");
+
+  // A repeat with another type settles on that type.
+  await receiveOutgoingPublication(publication("2585446", { documentForm: "Kế hoạch", subject: "V/v góp ý dự thảo" }));
+  assert.equal((await stored("outgoing_c2", "2585446")).management.manualScore, 2);
+
+  await upsertOfficeDocumentContext(draft("2585446", { ...wrongForm, point: 9 }));
+  const after = await stored("outgoing_c2", "2585446");
+  assert.equal(after.management.manualScore, 2);
+  assert.equal(after.management.product.scoreForm, "Kế hoạch");
+  assert.equal(after.management.product.scoreSource, "AUTO_TYPE");
+  assert.equal(after.observation.documentForm, "Kế hoạch");
+
+  // A repeated publication that could not read the type keeps the settled one.
+  await receiveOutgoingPublication(publication("2585446", { documentForm: "", subject: "V/v góp ý dự thảo" }));
+  assert.equal((await stored("outgoing_c2", "2585446")).management.product.scoreForm, "Kế hoạch");
+});
+
+test("a publication without a documentForm is scored by the subject, not by the draft's form", async (t) => {
+  if (rs.skipIfUnavailable(t)) return;
+  await seed();
+  await upsertOfficeDocumentContext(draft("2585446", { documentForm: "Báo cáo", subject: "V/v góp ý dự thảo", point: null }));
+  await receiveOutgoingPublication(publication("2585446", { documentForm: "", subject: "V/v góp ý dự thảo" }));
+  const product = await stored("outgoing_c2", "2585446");
+  assert.equal(product.management.product.scoreBasis, "SUBJECT");
+  assert.equal(product.management.product.scoreForm, "Công văn");
+});
+
+test("a score typed in eOffice is kept at publication (A5)", async (t) => {
+  if (rs.skipIfUnavailable(t)) return;
+  await seed();
+  await upsertOfficeDocumentContext(draft());
+  await receiveOutgoingPublication(publication());
+  const product = await stored("outgoing_c2", "2585446");
+  assert.equal(product.management.manualScore, 5);
+  assert.equal(product.management.product.scoreSource, "EOFFICE");
+});

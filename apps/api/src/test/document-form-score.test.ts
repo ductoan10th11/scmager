@@ -144,8 +144,14 @@ test("a product sent without a point is scored by its organization's table and t
   const second: any = await OfficeDocumentContextModel.findOne({ externalDocumentId: "2" }).lean();
   assert.equal(second.management.manualScore, 4);
 
-  // A form the table does not list scores 0.
-  await upsertOfficeDocumentContext(product("3", { documentForm: "Tờ trình" }));
+  // A draft's documentForm may be a wrong default: only its subject counts.
+  await upsertOfficeDocumentContext(product("4", { documentForm: "Công văn" }));
+  const fourth: any = await OfficeDocumentContextModel.findOne({ externalDocumentId: "4" }).lean();
+  assert.equal(fourth.management.manualScore, 4);
+  assert.equal(fourth.management.product.scoreBasis, "SUBJECT");
+
+  // A subject the table does not list scores 0, whatever form the draft claims.
+  await upsertOfficeDocumentContext(product("3", { subject: "Tờ trình xin kinh phí" }));
   const third: any = await OfficeDocumentContextModel.findOne({ externalDocumentId: "3" }).lean();
   assert.equal(third.management.manualScore, 0);
   assert.equal(third.management.product.scoreBasis, "NONE");

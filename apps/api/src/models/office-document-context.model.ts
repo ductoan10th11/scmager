@@ -148,6 +148,9 @@ const publicationSchema = new Schema(
     published: { type: Boolean, default: false },
     publishedDate: { type: String, trim: true, default: "" },
     publishedAt: { type: Date, default: null },
+    // The type the clerk published under; the only documentForm a score trusts.
+    // No default: records published before this field existed have none.
+    documentForm: { type: String, trim: true },
     clerk: { type: senderSchema, default: () => ({}) },
     receivedAt: { type: Date, default: null },
   },
@@ -187,7 +190,8 @@ const productReconciliationSchema = new Schema(
     },
     scoreSource: {
       type: String,
-      // AUTO_TYPE: scored from the organization's table by documentForm (step 3).
+      // AUTO_TYPE: scored from the organization's table, by the subject of a draft
+      // and by the documentForm of a publication.
       enum: ["NONE", "EOFFICE", "MANUAL", "SOURCE_TASK", "AUTO_TYPE"],
       default: "NONE",
     },

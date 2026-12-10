@@ -3,6 +3,7 @@ import { completeIncomingFromPublication, normalizeOfficeDocumentSymbol } from "
 import {
   normalizeOfficeDocumentContext,
   productScoring,
+  publishedDocumentForm,
   upsertOfficeDocumentContext,
 } from "./office-document-context.service";
 import { parseOfficeDate } from "./office-document-projection.service";
@@ -29,7 +30,11 @@ export const receiveOutgoingPublication = async (payload: unknown) => {
   };
 
   let created = false;
-  if (!(await OfficeDocumentContextModel.exists(filter))) {
+  const previous: any = await OfficeDocumentContextModel.findOne(filter)
+    .sort({ observedAt: -1 })
+    .select("management.publication observation.documentForm")
+    .lean();
+  if (!previous) {
     // F3: the publication arrived first. Build the product from what it carries.
     const result = await upsertOfficeDocumentContext({
       ...(payload as Record<string, unknown>),
@@ -50,6 +55,9 @@ export const receiveOutgoingPublication = async (payload: unknown) => {
       published: true,
       publishedDate: observation.publishedDate,
       publishedAt,
+      // A repeat that could not read the type keeps the one already published.
+      // A type known only from a draft is not trusted, so it stays empty.
+      documentForm: observation.documentForm || publishedDocumentForm(previous),
       clerk: observation.sender,
       receivedAt,
     },
@@ -80,15 +88,16 @@ export const receiveOutgoingPublication = async (payload: unknown) => {
   ).lean();
   if (!product) throw new Error("Published outgoing document could not be stored.");
 
-  // An automatic score follows the documentForm the publication may bring;
-  // a hand-set or eOffice score is left as it is (A5).
+  // The publication settles an automatic score by its documentForm, or by the
+  // subject when it has none. A hand-set or eOffice score is left as it is (A5).
   if (product.management?.product?.scoreSource === "AUTO_TYPE") {
     const scoring = await productScoring(product, {
       point: null,
-      documentForm: product.observation?.documentForm ?? "",
+      documentForm: publishedDocumentForm(product),
       subject: product.observation?.subject ?? "",
     }, product.organizationId);
-    if (!scoring.manual && scoring.point !== product.management?.manualScore) {
+    // Written even when the points are equal: the type it was scored by may differ.
+    if (!scoring.manual) {
       await OfficeDocumentContextModel.updateOne(
         { _id: product._id },
         {
