@@ -17,6 +17,8 @@ const button = (wrapper, text) => wrapper.findAll('button').find((item) => item.
 
 describe('DocumentFormScoreCard on the organization page', () => {
   beforeEach(() => http.mockReset())
+  // jsdom has no layout, so it lacks the scroll that follows adding a row.
+  beforeEach(() => { Element.prototype.scrollIntoView = vi.fn() })
 
   it('shows the table read-only until "Sửa bảng điểm", then saves the organization it is shown for', async () => {
     http.mockImplementation(async (url) => table(orgOf(url)))

@@ -58,6 +58,7 @@ import { notRequiredStatus, useNotRequired } from "./composables/useNotRequired"
 import ManualCompletionDialog from "./components/ManualCompletionDialog.vue";
 import NotRequiredDialog from "./components/NotRequiredDialog.vue";
 import NotRequiredPanel from "./components/NotRequiredPanel.vue";
+import { deadlineBadge } from "./deadlineBadge";
 import { processingLogFor } from "./processingLog";
 import { isSupervisor, worksAsSpecialist } from "@/lib/roles";
 
@@ -683,6 +684,13 @@ const formatCapturedAt = (context) => {
     : date.toLocaleString("vi-VN");
 };
 
+/** The same moment split for the table cell: time above, date below. */
+const capturedAtParts = (context) => {
+  const [time, date] = formatCapturedAt(context).split(" ");
+  // The cell drops the seconds; the detail panel still shows them.
+  return date ? { time: time.replace(/:\d{2}$/, ""), date } : { time, date: "" };
+};
+
 const queryString = (page = 1) =>
   new URLSearchParams({
     page: String(page),
@@ -909,27 +917,6 @@ const dueDateLabel = (context) => {
   const date = new Date(inherited);
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleDateString("vi-VN");
 };
-const deadlineLabel = (context) => {
-  const state = tracking(context).deadlineStatus;
-  const dueAt = tracking(context).dueAt
-    ? new Date(tracking(context).dueAt)
-    : null;
-  if (!dueAt || Number.isNaN(dueAt.getTime())) return "Chưa có hạn";
-  const days = Math.ceil((dueAt.getTime() - Date.now()) / 86_400_000);
-  if (state === "DONE_ON_TIME") return "Đã làm đúng hạn";
-  if (state === "DONE_LATE") return "Đã làm chậm hạn";
-  if (days < 0) return `Quá hạn ${Math.abs(days)} ngày`;
-  if (days === 0) return "Còn hạn hôm nay";
-  return `Còn hạn ${days} ngày`;
-};
-const deadlineClass = (context) =>
-  ({
-    DONE_ON_TIME: "bg-emerald-50 text-emerald-700 border-emerald-200",
-    DONE_LATE: "bg-amber-50 text-amber-700 border-amber-200",
-    PENDING_IN_TIME: "bg-sky-50 text-sky-700 border-sky-200",
-    PENDING_OVERDUE: "bg-rose-50 text-rose-700 border-rose-200",
-  })[tracking(context).deadlineStatus] ||
-  "bg-zinc-50 text-zinc-600 border-zinc-200";
 const recipientsLabel = (context) =>
   (getValue(context, "recipients") || [])
     .map((recipient) => recipient.fullName || recipient.department)
@@ -2002,16 +1989,16 @@ onUnmounted(() => {
             />
           </div>
           <div v-else-if="sortedItems.length" class="overflow-x-auto">
-            <Table class="w-full min-w-[1120px]">
+            <Table class="w-full min-w-[1000px]">
               <TableHeader class="bg-zinc-50/75 border-b border-zinc-200/70">
                 <TableRow class="hover:bg-transparent">
-                  <TableHead class="w-[380px] px-4 py-3.5 text-xs font-semibold text-zinc-600">
+                  <TableHead class="w-full min-w-[250px] pl-4 pr-2.5 py-3.5 text-xs font-semibold text-zinc-600">
                     Văn bản
                   </TableHead>
 
                   <TableHead
                     v-if="activeTab === 'incoming'"
-                    class="w-[120px] px-4 py-3.5 text-xs font-semibold text-zinc-600 cursor-pointer select-none group hover:text-zinc-900"
+                    class="px-2.5 py-3.5 text-xs font-semibold text-zinc-600 cursor-pointer select-none group hover:text-zinc-900"
                     @click="toggleSort('dueDate')"
                   >
                     <div class="flex items-center gap-1">
@@ -2022,21 +2009,29 @@ onUnmounted(() => {
                     </div>
                   </TableHead>
 
-                  <TableHead v-if="activeTab === 'incoming'" class="w-[150px] px-4 py-3.5 text-xs font-semibold text-zinc-600">
-                    Tình trạng hạn
+                  <TableHead
+                    class="px-2.5 py-3.5 text-xs font-semibold text-zinc-600 cursor-pointer select-none group hover:text-zinc-900"
+                    @click="toggleSort('priority')"
+                  >
+                    <div class="flex items-center gap-1">
+                      <span>Độ khẩn</span>
+                      <ArrowUp v-if="sortField === 'priority' && sortOrder === 'asc'" class="h-3.5 w-3.5 text-sky-600" />
+                      <ArrowDown v-else-if="sortField === 'priority' && sortOrder === 'desc'" class="h-3.5 w-3.5 text-sky-600" />
+                      <ArrowUpDown v-else class="h-3 w-3 text-zinc-400 opacity-40 group-hover:opacity-100 transition-opacity" />
+                    </div>
                   </TableHead>
 
-                  <TableHead class="w-[170px] px-4 py-3.5 text-xs font-semibold text-zinc-600">
+                  <TableHead class="px-2.5 py-3.5 text-xs font-semibold text-zinc-600">
                     {{ activeTab === "incoming" ? "Người làm" : "Người soạn thảo" }}
                   </TableHead>
 
-                  <TableHead v-if="activeTab === 'incoming'" class="w-[180px] px-4 py-3.5 text-xs font-semibold text-zinc-600">
+                  <TableHead v-if="activeTab === 'incoming'" class="px-2.5 py-3.5 text-xs font-semibold text-zinc-600">
                     Trạng thái
                   </TableHead>
 
                   <TableHead
                     v-if="activeTab !== 'incoming'"
-                    class="w-[110px] px-4 py-3.5 text-xs font-semibold text-zinc-600 cursor-pointer select-none group hover:text-zinc-900"
+                    class="px-2.5 py-3.5 text-xs font-semibold text-zinc-600 cursor-pointer select-none group hover:text-zinc-900"
                     @click="toggleSort('score')"
                   >
                     <div class="flex items-center gap-1">
@@ -2048,11 +2043,11 @@ onUnmounted(() => {
                   </TableHead>
 
                   <TableHead
-                    class="w-[110px] px-4 py-3.5 text-xs font-semibold text-zinc-600 cursor-pointer select-none group hover:text-zinc-900"
+                    class="px-2.5 py-3.5 text-xs font-semibold text-zinc-600 cursor-pointer select-none group hover:text-zinc-900"
                     @click="toggleSort('reworkCount')"
                   >
                     <div class="flex items-center gap-1">
-                      <span>Lần làm lại</span>
+                      <span>Làm lại</span>
                       <ArrowUp v-if="sortField === 'reworkCount' && sortOrder === 'asc'" class="h-3.5 w-3.5 text-sky-600" />
                       <ArrowDown v-else-if="sortField === 'reworkCount' && sortOrder === 'desc'" class="h-3.5 w-3.5 text-sky-600" />
                       <ArrowUpDown v-else class="h-3 w-3 text-zinc-400 opacity-40 group-hover:opacity-100 transition-opacity" />
@@ -2060,19 +2055,7 @@ onUnmounted(() => {
                   </TableHead>
 
                   <TableHead
-                    class="w-[110px] px-4 py-3.5 text-xs font-semibold text-zinc-600 cursor-pointer select-none group hover:text-zinc-900"
-                    @click="toggleSort('priority')"
-                  >
-                    <div class="flex items-center gap-1">
-                      <span>Độ khẩn</span>
-                      <ArrowUp v-if="sortField === 'priority' && sortOrder === 'asc'" class="h-3.5 w-3.5 text-sky-600" />
-                      <ArrowDown v-else-if="sortField === 'priority' && sortOrder === 'desc'" class="h-3.5 w-3.5 text-sky-600" />
-                      <ArrowUpDown v-else class="h-3 w-3 text-zinc-400 opacity-40 group-hover:opacity-100 transition-opacity" />
-                    </div>
-                  </TableHead>
-
-                  <TableHead
-                    class="w-[150px] px-4 py-3.5 text-xs font-semibold text-zinc-600 cursor-pointer select-none group hover:text-zinc-900"
+                    class="px-2.5 py-3.5 text-xs font-semibold text-zinc-600 cursor-pointer select-none group hover:text-zinc-900"
                     @click="toggleSort('observedAt')"
                   >
                     <div class="flex items-center gap-1">
@@ -2083,7 +2066,7 @@ onUnmounted(() => {
                     </div>
                   </TableHead>
 
-                  <TableHead v-if="canCreateProduct" class="w-[130px] px-4 py-3.5 text-right text-xs font-semibold text-zinc-600">
+                  <TableHead v-if="canCreateProduct" class="w-[130px] px-2.5 py-3.5 text-right text-xs font-semibold text-zinc-600">
                     Thao tác
                   </TableHead>
                 </TableRow>
@@ -2101,7 +2084,7 @@ onUnmounted(() => {
                   "
                   @click="openContext(context)"
                 >
-                  <TableCell class="px-4 py-3.5">
+                  <TableCell class="py-3.5 pl-4 pr-2.5">
                     <div class="flex items-start gap-2.5">
                       <component
                         :is="tabConfig.icon"
@@ -2134,12 +2117,9 @@ onUnmounted(() => {
 
                   <TableCell
                     v-if="activeTab === 'incoming'"
-                    class="whitespace-nowrap px-4 py-3.5 text-xs text-zinc-600 font-medium"
+                    class="whitespace-nowrap px-2.5 py-3.5"
                   >
-                    {{ dueDateLabel(context) }}
-                  </TableCell>
-
-                  <TableCell v-if="activeTab === 'incoming'" class="px-4 py-3.5">
+                    <p class="mb-1 text-xs font-medium text-zinc-700">{{ dueDateLabel(context) }}</p>
                     <span
                       v-if="notRequiredStatus(context) === 'CONFIRMED'"
                       class="inline-flex items-center whitespace-nowrap rounded-full border border-zinc-300 bg-zinc-100 px-2.5 py-0.5 text-xs font-semibold text-zinc-700 shadow-2xs"
@@ -2148,13 +2128,13 @@ onUnmounted(() => {
                       Không cần làm
                     </span>
                     <span
-                      v-else-if="tracking(context).deadlineStatus && tracking(context).deadlineStatus !== 'NO_DEADLINE'"
+                      v-else-if="deadlineBadge(tracking(context))"
                       class="inline-flex items-center whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold shadow-2xs"
-                      :class="deadlineClass(context)"
+                      :class="deadlineBadge(tracking(context)).class"
+                      :title="deadlineBadge(tracking(context)).title"
                     >
-                      {{ deadlineLabel(context) }}
+                      {{ deadlineBadge(tracking(context)).label }}
                     </span>
-                    <span v-else class="text-zinc-300">—</span>
                     <span
                       v-if="notRequiredStatus(context) === 'PENDING'"
                       class="mt-1 flex w-fit items-center whitespace-nowrap rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800"
@@ -2164,16 +2144,31 @@ onUnmounted(() => {
                     </span>
                   </TableCell>
 
-                  <TableCell class="px-4 py-3.5 text-xs text-zinc-700">
-                    {{ assigneeLabel(context) }}
+                  <TableCell class="whitespace-nowrap px-2.5 py-3.5 text-xs text-zinc-600">
+                    <span
+                      v-if="getValue(context, 'priority')"
+                      class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
+                      :class="getValue(context, 'priority') === 'Hỏa tốc'
+                        ? 'bg-rose-100 text-rose-800 font-bold'
+                        : getValue(context, 'priority') === 'Thượng khẩn'
+                          ? 'bg-amber-100 text-amber-800 font-semibold'
+                          : 'bg-zinc-100 text-zinc-700'"
+                    >
+                      {{ getValue(context, 'priority') }}
+                    </span>
+                    <span v-else class="text-zinc-300">—</span>
+                  </TableCell>
+
+                  <TableCell class="px-2.5 py-3.5 text-xs text-zinc-700">
+                    <div class="truncate" :class="activeTab === 'incoming' ? 'max-w-[140px]' : 'max-w-[200px]'" :title="assigneeLabel(context)">{{ assigneeLabel(context) }}</div>
                   </TableCell>
 
                   <TableCell
                     v-if="activeTab === 'incoming'"
-                    class="max-w-[240px] px-4 py-3.5 text-xs text-zinc-700"
+                    class="px-2.5 py-3.5 text-xs text-zinc-700"
                   >
-                    <div class="flex flex-col gap-1">
-                      <span class="truncate font-medium text-slate-800">{{ workflowLabel(context) }}</span>
+                    <div class="flex max-w-[180px] flex-col gap-1">
+                      <span class="truncate font-medium text-slate-800" :title="workflowLabel(context)">{{ workflowLabel(context) }}</span>
                       <div v-if="tracking(context).bottleneck" class="flex flex-wrap items-center gap-1">
                         <Badge
                           v-if="tracking(context).bottleneck.stage === 'DEPARTMENT_LEADER_PENDING'"
@@ -2201,7 +2196,7 @@ onUnmounted(() => {
                     </div>
                   </TableCell>
 
-                  <TableCell v-if="activeTab !== 'incoming'" class="px-4 py-3.5 text-xs" @click="onScoreCellClick($event, context)">
+                  <TableCell v-if="activeTab !== 'incoming'" class="px-2.5 py-3.5 text-xs" @click="onScoreCellClick($event, context)">
                     <div
                       v-if="canEditScoreInline(context) && scoreEdits[identity(context)]"
                       class="inline-block align-middle"
@@ -2267,36 +2262,22 @@ onUnmounted(() => {
                     </span>
                   </TableCell>
 
-                  <TableCell class="px-4 py-3.5 text-xs text-zinc-700">
+                  <TableCell class="px-2.5 py-3.5 text-xs text-zinc-700">
                     <span
                       v-if="(getValue(context, 'reworkCount') ?? 0) > 0"
                       class="inline-flex items-center rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-xs font-bold text-amber-800"
                     >
-                      {{ getValue(context, 'reworkCount') }} lần
+                      {{ getValue(context, 'reworkCount') }}
                     </span>
                     <span v-else class="text-zinc-400">0</span>
                   </TableCell>
 
-                  <TableCell class="px-4 py-3.5 text-xs text-zinc-600">
-                    <span
-                      v-if="getValue(context, 'priority')"
-                      class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium"
-                      :class="getValue(context, 'priority') === 'Hỏa tốc'
-                        ? 'bg-rose-100 text-rose-800 font-bold'
-                        : getValue(context, 'priority') === 'Thượng khẩn'
-                          ? 'bg-amber-100 text-amber-800 font-semibold'
-                          : 'bg-zinc-100 text-zinc-700'"
-                    >
-                      {{ getValue(context, 'priority') }}
-                    </span>
-                    <span v-else class="text-zinc-300">—</span>
+                  <TableCell class="whitespace-nowrap px-2.5 py-3.5 text-xs">
+                    <p class="font-medium text-zinc-700">{{ capturedAtParts(context).time }}</p>
+                    <p class="mt-0.5 text-zinc-500">{{ capturedAtParts(context).date }}</p>
                   </TableCell>
 
-                  <TableCell class="whitespace-nowrap px-4 py-3.5 text-xs text-zinc-600">
-                    {{ formatCapturedAt(context) }}
-                  </TableCell>
-
-                  <TableCell v-if="canCreateProduct" class="px-4 py-3.5 text-right">
+                  <TableCell v-if="canCreateProduct" class="px-2.5 py-3.5 text-right">
                     <div class="flex justify-end gap-1">
                       <Button
                         v-if="canRequestComplaint(context)"
