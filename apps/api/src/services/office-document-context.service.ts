@@ -465,6 +465,16 @@ const string = (
   return result;
 };
 
+/**
+ * Text the extension copies from eOffice. Too long is cut, never refused: a 400
+ * loses the whole document, since the extension gives up after five tries. Only
+ * for text people read; identifiers keep `string`, as a cut ID matches nothing.
+ */
+const observedText = (value: unknown, field: string, max: number) => {
+  const result = string(value, field, Number.MAX_SAFE_INTEGER);
+  return result.length > max ? `${result.slice(0, max - 1)}…` : result;
+};
+
 const bool = (value: unknown, field: string) => {
   if (typeof value !== "boolean")
     throw badRequest(`${field} must be a boolean.`);
@@ -479,17 +489,13 @@ const record = (value: unknown, field: string): Input => {
 
 const normalizeTimeline = (value: unknown) => {
   if (value === undefined || value === null) return [];
-  if (!Array.isArray(value) || value.length > 100)
-    throw badRequest("timeline must be an array containing at most 100 items.");
-  return value.map((entry, index) => {
+  if (!Array.isArray(value)) throw badRequest("timeline must be an array.");
+  return value.slice(0, 100).map((entry, index) => {
     const item = record(entry, `timeline[${index}]`);
-    const fields = Object.entries(item);
-    if (fields.length > 32)
-      throw badRequest(`timeline[${index}] must contain at most 32 fields.`);
     return Object.fromEntries(
-      fields.map(([key, itemValue]) => [
-        string(key, `timeline[${index}] key`, 120, true),
-        string(itemValue, `timeline[${index}].${key}`, 2000),
+      Object.entries(item).filter(([key]) => key.trim()).slice(0, 32).map(([key, itemValue]) => [
+        observedText(key, `timeline[${index}] key`, 120),
+        observedText(itemValue, `timeline[${index}].${key}`, 2000),
       ]),
     );
   });
@@ -516,12 +522,12 @@ const normalizeRecipients = (value: unknown) => {
       throw badRequest(`recipients[${index}].entityType is invalid.`);
     return {
       userId: string(item.userId, `recipients[${index}].userId`, 240),
-      department: string(
+      department: observedText(
         item.department,
         `recipients[${index}].department`,
         500,
       ),
-      fullName: string(item.fullName, `recipients[${index}].fullName`, 500),
+      fullName: observedText(item.fullName, `recipients[${index}].fullName`, 500),
       role,
       entityType,
     };
@@ -534,8 +540,8 @@ const normalizeSender = (value: unknown) => {
   const sender = record(value, "sender");
   return {
     userId: string(sender.userId, "sender.userId", 240),
-    fullName: string(sender.fullName, "sender.fullName", 500),
-    department: string(sender.department, "sender.department", 500),
+    fullName: observedText(sender.fullName, "sender.fullName", 500),
+    department: observedText(sender.department, "sender.department", 500),
   };
 };
 
@@ -794,7 +800,7 @@ export const normalizeOfficeDocumentContext = (payload: unknown) => {
     reworkCount > 10000
   )
     throw badRequest("reworkCount must be an integer from 0 to 10000.");
-  const soKyHieu = string(body.soKyHieu, "soKyHieu", 500);
+  const soKyHieu = observedText(body.soKyHieu, "soKyHieu", 500);
   return {
     sourceHost,
     pageType,
@@ -804,23 +810,23 @@ export const normalizeOfficeDocumentContext = (payload: unknown) => {
     observation: {
       available: bool(body.available, "available"),
       modalOpen: bool(body.modalOpen, "modalOpen"),
-      title: string(body.title, "title", 500),
-      subject: string(body.subject, "subject", 4000),
+      title: observedText(body.title, "title", 500),
+      subject: observedText(body.subject, "subject", 4000),
       soKyHieu,
-      receivedDate: string(body.receivedDate, "receivedDate", 100),
-      dueDate: string(body.dueDate, "dueDate", 100),
-      documentForm: string(body.documentForm, "documentForm", 300),
-      priority: string(body.priority, "priority", 200),
-      createdDate: string(body.createdDate, "createdDate", 100),
-      draftingUnit: string(body.draftingUnit, "draftingUnit", 500),
+      receivedDate: observedText(body.receivedDate, "receivedDate", 100),
+      dueDate: observedText(body.dueDate, "dueDate", 100),
+      documentForm: observedText(body.documentForm, "documentForm", 300),
+      priority: observedText(body.priority, "priority", 200),
+      createdDate: observedText(body.createdDate, "createdDate", 100),
+      draftingUnit: observedText(body.draftingUnit, "draftingUnit", 500),
       draftingUnitId: string(body.draftingUnitId, "draftingUnitId", 240),
-      draftingUser: string(body.draftingUser, "draftingUser", 500),
+      draftingUser: observedText(body.draftingUser, "draftingUser", 500),
       draftingUserId: string(body.draftingUserId, "draftingUserId", 240),
-      senderUser: string(body.senderUser, "senderUser", 500),
+      senderUser: observedText(body.senderUser, "senderUser", 500),
       senderUserId: string(body.senderUserId, "senderUserId", 240),
-      senderDepartment: string(body.senderDepartment, "senderDepartment", 500),
+      senderDepartment: observedText(body.senderDepartment, "senderDepartment", 500),
       sender: normalizeSender(body.sender),
-      relatedIncomingSoKyHieu: string(
+      relatedIncomingSoKyHieu: observedText(
         body.relatedIncomingSoKyHieu,
         "relatedIncomingSoKyHieu",
         500,
@@ -830,13 +836,13 @@ export const normalizeOfficeDocumentContext = (payload: unknown) => {
         "relatedIncomingDocumentId",
         240,
       ),
-      publishedDate: string(body.publishedDate, "publishedDate", 100),
-      documentCategory: string(body.documentCategory, "documentCategory", 300),
-      signer: string(body.signer, "signer", 500),
-      comment: string(body.comment, "comment", 12000),
+      publishedDate: observedText(body.publishedDate, "publishedDate", 100),
+      documentCategory: observedText(body.documentCategory, "documentCategory", 300),
+      signer: observedText(body.signer, "signer", 500),
+      comment: observedText(body.comment, "comment", 12000),
       point,
       reworkCount,
-      note: withoutScoreHeader(string(body.note, "note", 12000)),
+      note: withoutScoreHeader(observedText(body.note, "note", 12000)),
       recipients: normalizeRecipients(body.recipients),
       timeline: normalizeTimeline(body.timeline),
     },

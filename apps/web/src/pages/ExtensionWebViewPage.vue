@@ -245,7 +245,7 @@ onBeforeUnmount(stopLoadingDots)
             <article><span>Việc hôm nay</span><strong>{{ taskSummary.today ?? 0 }}</strong></article>
             <article><span>Quá hạn</span><strong class="danger">{{ taskSummary.overdue ?? 0 }}</strong></article>
             <article><span>{{ documentTabLabel }}</span><strong>{{ documentCount }}</strong></article>
-            <article><span>Tổng điểm</span><strong>{{ documentPerformance.totalPoint ?? 0 }}</strong></article>
+            <article v-if="documentTab !== 'incoming'"><span>Tổng điểm</span><strong>{{ documentPerformance.totalPoint ?? 0 }}</strong></article>
           </div>
           <section class="document-section">
             <header class="document-section-header">
@@ -264,7 +264,7 @@ onBeforeUnmount(stopLoadingDots)
               <p class="document-summary">{{ item.trichYeu || 'Không có trích yếu.' }}</p>
               <div class="compact-document-meta">
                 <span><UserRound class="h-3.5 w-3.5" />{{ currentProcessor(item) !== 'Chưa xác định' ? currentProcessor(item) : (item.nguoiXuLy || 'Chưa xác định') }}</span>
-                <span>{{ item.point ?? 0 }} điểm</span>
+                <span v-if="documentTab !== 'incoming'">{{ item.point ?? 0 }} điểm</span>
                 <span>Hạn {{ formatDate(item.deadline) }}</span>
               </div>
               <p class="compact-document-log"><Clock3 class="h-3.5 w-3.5" />{{ latestTrackLogText(item) }}</p>

@@ -242,6 +242,12 @@ const metricCards = computed(() => [
   },
 ])
 
+// Source OFFICE_CONTEXT is a task (văn bản đến): it carries no score (A6), so
+// it shows a dash rather than a 0 that reads like a mark.
+const documentPointLabel = (document) => (
+  document.source === 'OFFICE_CONTEXT' ? '—' : formatNumber(document.point)
+)
+
 const openDocument = async (document) => {
   selectedAssignee.value = null
   selectedDocument.value = document
@@ -487,7 +493,7 @@ onUnmounted(() => {
             </span>
           </div>
           <p class="text-xs font-medium text-zinc-500 mt-0.5 truncate">
-            Đối soát điểm KPI trực tiếp từ văn bản đến, tracklog và hạn xử lý.
+            Điểm KPI tính từ sản phẩm và công việc tự khai; nhiệm vụ chỉ cho biết hạn xử lý.
           </p>
         </div>
 
@@ -881,7 +887,7 @@ onUnmounted(() => {
                     <!-- Col 4: Point -->
                     <TableCell class="py-3.5 px-4 text-right">
                       <p class="font-black text-sm text-blue-700 leading-tight">
-                        {{ formatNumber(document.kpiEligible === false ? document.point : document.completed ? document.creditedPoint : document.point) }}
+                        {{ document.source !== 'OFFICE_CONTEXT' && document.kpiEligible !== false && document.completed ? formatNumber(document.creditedPoint) : documentPointLabel(document) }}
                       </p>
                       <p v-if="document.kpiEligible === false" class="text-[10px] font-semibold text-amber-700 mt-0.5">chưa chốt KPI</p>
                       <p v-else-if="document.completed && document.point !== document.creditedPoint" class="text-[10px] font-semibold text-rose-600 mt-0.5">
@@ -1188,7 +1194,7 @@ onUnmounted(() => {
                           <p class="mt-0.5 line-clamp-1 text-[11px] text-zinc-500">{{ document.trichYeu || 'Không có trích yếu.' }}</p>
                         </TableCell>
                         <TableCell class="py-3 px-3 text-right font-black text-xs text-blue-700">
-                          {{ formatNumber(document.point) }}
+                          {{ documentPointLabel(document) }}
                         </TableCell>
                         <TableCell class="py-3 px-3 text-center">
                           <Check v-if="document.completed" class="w-4 h-4 text-emerald-600 mx-auto" />
@@ -1281,7 +1287,7 @@ onUnmounted(() => {
                   <div class="bg-blue-50/70 p-3 rounded-xl border border-blue-100">
                     <span class="text-[10px] font-bold uppercase text-blue-600 block">Điểm KPI</span>
                     <strong class="text-base font-black text-blue-800 block mt-0.5">
-                      {{ selectedDocument.reviewSection ? '—' : formatNumber(selectedDocument.point) }}
+                      {{ selectedDocument.reviewSection ? '—' : documentPointLabel(selectedDocument) }}
                     </strong>
                   </div>
                   <div class="bg-zinc-50 p-3 rounded-xl border border-zinc-100">

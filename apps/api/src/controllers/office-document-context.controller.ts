@@ -35,6 +35,14 @@ export const receiveOfficeDocumentContext = async (
       : await upsertOfficeDocumentContext(req.body);
     res.status(result.data?.created ? 201 : 200).json(result);
   } catch (error) {
+    // The extension drops a document after five refusals; leave a trace of why.
+    if ((error as { statusCode?: number })?.statusCode === 400) {
+      console.warn("[extension] payload refused", JSON.stringify({
+        reason: String((error as Error).message).slice(0, 300),
+        pageType: String(req.body?.pageType ?? "").slice(0, 40),
+        documentId: String(req.body?.documentId ?? "").slice(0, 40),
+      }));
+    }
     next(error);
   }
 };

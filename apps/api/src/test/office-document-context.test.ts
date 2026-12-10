@@ -131,6 +131,26 @@ test("Office context rejects malformed or oversized observations before persiste
   );
 });
 
+test("Office context cuts overlong eOffice text instead of refusing the document", () => {
+  const { observation } = normalizeOfficeDocumentContext({
+    ...payload,
+    subject: "x".repeat(4001),
+    relatedIncomingSoKyHieu: "y".repeat(501),
+    timeline: [
+      { "Nội dung": "z".repeat(5000), "": "bỏ" },
+      ...Array.from({ length: 120 }, () => ({ TT: "1" })),
+    ],
+  });
+  assert.equal(observation.subject.length, 4000);
+  assert.ok(observation.subject.endsWith("…"));
+  assert.equal(observation.relatedIncomingSoKyHieu.length, 500);
+  assert.equal(observation.timeline.length, 100);
+  assert.deepEqual(Object.keys(observation.timeline[0]), ["Nội dung"]);
+  assert.equal(observation.timeline[0]["Nội dung"].length, 2000);
+  // An identifier is never cut: a shortened one would match nothing, or the wrong record.
+  assert.throws(() => normalizeOfficeDocumentContext({ ...payload, documentId: "1".repeat(241) }));
+});
+
 test("Office context keeps the related incoming ID and the publish fields", () => {
   const { observation } = normalizeOfficeDocumentContext({
     ...payload,

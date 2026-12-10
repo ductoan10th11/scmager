@@ -30,7 +30,6 @@ const currentReworkCount = (context) => {
 
 const today = ref(vietnamToday());
 const completedDate = ref(today.value);
-const score = ref("0");
 const reworkCount = ref("0");
 const saving = ref(false);
 const error = ref("");
@@ -39,8 +38,7 @@ watch(() => props.open, (open) => {
   if (!open) return;
   today.value = vietnamToday();
   completedDate.value = today.value;
-  // What the task already has, so a quick confirm never wipes an existing score.
-  score.value = String(props.context?.tracking?.rawScore ?? 0);
+  // What the task already has, so a quick confirm never wipes it.
   reworkCount.value = String(currentReworkCount(props.context));
   error.value = "";
 });
@@ -48,13 +46,8 @@ watch(() => props.open, (open) => {
 const completing = computed(() => props.mode === "complete");
 
 const submit = async () => {
-  const parsedScore = Number(String(score.value).trim().replace(",", "."));
   const parsedRework = Number(String(reworkCount.value).trim());
   if (completing.value) {
-    if (String(score.value).trim() === "" || !Number.isFinite(parsedScore) || parsedScore < 0 || parsedScore > 1000000) {
-      error.value = "Điểm phải là số từ 0 đến 1.000.000.";
-      return;
-    }
     if (String(reworkCount.value).trim() === "" || !Number.isSafeInteger(parsedRework) || parsedRework < 0) {
       error.value = "Số lần làm lại phải là số nguyên không âm.";
       return;
@@ -71,7 +64,7 @@ const submit = async () => {
     await http(`/api/office-document-contexts/${props.documentId}/${path}`, {
       method: "POST",
       body: completing.value
-        ? { score: parsedScore, reworkCount: parsedRework, completedDate: completedDate.value }
+        ? { reworkCount: parsedRework, completedDate: completedDate.value }
         : {},
     });
     emit("update:open", false);
@@ -100,14 +93,10 @@ const submit = async () => {
       </p>
       <div v-if="completing" class="grid gap-3 sm:grid-cols-2">
         <label class="grid gap-1.5 text-sm font-medium">
-          <span>Điểm</span>
-          <Input v-model="score" type="text" inputmode="decimal" class="h-10 rounded-xl" />
-        </label>
-        <label class="grid gap-1.5 text-sm font-medium">
           <span>Làm lại</span>
           <Input v-model="reworkCount" type="text" inputmode="numeric" class="h-10 rounded-xl" />
         </label>
-        <label class="grid gap-1.5 text-sm font-medium sm:col-span-2">
+        <label class="grid gap-1.5 text-sm font-medium">
           <span>Ngày hoàn thành</span>
           <Input v-model="completedDate" type="date" :max="today" class="h-10 rounded-xl" />
         </label>

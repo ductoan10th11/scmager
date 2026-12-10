@@ -1565,6 +1565,12 @@ const debouncedFetchContexts = (page = 1) => {
 
 watch(activeTab, () => {
   filters.deadlineStatuses = [];
+  // A task carries no score (A6), so nothing about scores may keep filtering it.
+  if (activeTab.value === "incoming") {
+    filters.scoreState = "";
+    filters.complaintState = "";
+    if (sortField.value === "score") sortField.value = "";
+  }
   if (
     activeTab.value === "outgoing" &&
     ["due", "received", "synced", "completed"].includes(filters.dateField)
@@ -1910,8 +1916,9 @@ onUnmounted(() => {
                 </button>
               </template>
 
-              <!-- Awaiting score -->
+              <!-- Awaiting score: products only, a task carries no score (A6) -->
               <button
+                v-if="activeTab !== 'incoming'"
                 type="button"
                 class="inline-flex items-center gap-1.5 h-7 rounded-full border px-3 text-xs font-medium transition-all duration-150"
                 :class="filters.scoreState === 'AWAITING_SCORE'
@@ -1926,8 +1933,9 @@ onUnmounted(() => {
                 </span>
               </button>
 
-              <!-- Complaint pending -->
+              <!-- Complaint pending: complaints are about a product's score -->
               <button
+                v-if="activeTab !== 'incoming'"
                 type="button"
                 class="inline-flex items-center gap-1.5 h-7 rounded-full border px-3 text-xs font-medium transition-all duration-150"
                 :class="filters.complaintState === 'PENDING'
@@ -2027,6 +2035,7 @@ onUnmounted(() => {
                   </TableHead>
 
                   <TableHead
+                    v-if="activeTab !== 'incoming'"
                     class="w-[110px] px-4 py-3.5 text-xs font-semibold text-zinc-600 cursor-pointer select-none group hover:text-zinc-900"
                     @click="toggleSort('score')"
                   >
@@ -2192,7 +2201,7 @@ onUnmounted(() => {
                     </div>
                   </TableCell>
 
-                  <TableCell class="px-4 py-3.5 text-xs" @click="onScoreCellClick($event, context)">
+                  <TableCell v-if="activeTab !== 'incoming'" class="px-4 py-3.5 text-xs" @click="onScoreCellClick($event, context)">
                     <div
                       v-if="canEditScoreInline(context) && scoreEdits[identity(context)]"
                       class="inline-block align-middle"
@@ -2748,7 +2757,7 @@ onUnmounted(() => {
                       <dl class="mt-3 grid grid-cols-2 gap-3 text-xs">
                         <div><dt class="text-zinc-500">Người xử lý</dt><dd class="mt-0.5 font-semibold text-zinc-800">{{ assigneeLabel(counterpart) }}</dd></div>
                         <div><dt class="text-zinc-500">Hạn xử lý</dt><dd class="mt-0.5 font-semibold text-zinc-800">{{ dueDateLabel(counterpart) }}</dd></div>
-                        <div><dt class="text-zinc-500">Điểm</dt><dd class="mt-0.5 font-semibold text-zinc-800">{{ tracking(counterpart).rawScore ?? "Chưa chấm" }}</dd></div>
+                        <div v-if="counterpart.pageType !== 'incoming'"><dt class="text-zinc-500">Điểm</dt><dd class="mt-0.5 font-semibold text-zinc-800">{{ tracking(counterpart).rawScore ?? "Chưa chấm" }}</dd></div>
                         <div><dt class="text-zinc-500">Lần làm lại</dt><dd class="mt-0.5 font-semibold text-zinc-800">{{ getValue(counterpart, "reworkCount") ?? 0 }}</dd></div>
                       </dl>
                       <p v-if="getValue(counterpart, 'note')" class="mt-3 whitespace-pre-wrap rounded-md bg-white p-3 text-xs leading-5 text-zinc-600">
